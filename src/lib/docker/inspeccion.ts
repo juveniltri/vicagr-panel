@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { docker } from "./client";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "./destino";
 
 export type Montaje = {
   tipo: "bind" | "volume" | "otro";
@@ -68,6 +69,7 @@ function aTipo(tipo: string): Montaje["tipo"] {
 export async function inspeccionarProyecto(
   clienteSlug: string,
   proyectoNombre: string,
+  { docker }: Destino = destinoLocal,
 ): Promise<ContenedorInspeccionado[]> {
   const lista = await docker.listContainers({
     all: true,
@@ -102,6 +104,7 @@ export async function inspeccionarProyecto(
 
 export async function inspeccionarVolumen(
   nombre: string,
+  { docker }: Destino = destinoLocal,
 ): Promise<VolumenInspeccionado | null> {
   try {
     const datos = volumenSchema.parse(await docker.getVolume(nombre).inspect());
