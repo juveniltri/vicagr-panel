@@ -84,6 +84,15 @@ export const credencialesRouter = router({
         code: "CONFLICT",
         message: "La usan los backups",
       });
+    const servidor = await prisma.servidor.findFirst({
+      where: { credencialId: input.id },
+      select: { nombre: true },
+    });
+    if (servidor)
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: `La usa el servidor ${servidor.nombre}`,
+      });
     await prisma.credencial.delete({ where: { id: input.id } });
   }),
 
