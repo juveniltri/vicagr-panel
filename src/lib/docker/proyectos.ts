@@ -1,6 +1,8 @@
 import { PassThrough } from "stream";
+import type Docker from "dockerode";
+import type { Destino } from "@/lib/destino";
 import type { EstadoServicio } from "@/lib/mock-data";
-import { docker } from "./client";
+import { destinoLocal } from "./destino";
 
 export class DockerError extends Error {
   constructor(
@@ -30,6 +32,7 @@ type ContenedorProyecto = {
 };
 
 async function listProjectContainers(
+  docker: Docker,
   slug: string,
   all = false,
   servicio?: string,
@@ -71,8 +74,10 @@ export function estadoDeContenedor(c: {
 export async function listarServicios(
   clienteSlug: string,
   proyectoNombre: string,
+  destino: Destino = destinoLocal,
 ): Promise<ServicioProyecto[]> {
   const contenedores = await listProjectContainers(
+    destino.docker,
     projectSlug(clienteSlug, proyectoNombre),
     true,
   );
@@ -95,8 +100,10 @@ export async function listarServicios(
 export async function estadoContenedores(
   clienteSlug: string,
   proyectoNombre: string,
+  destino: Destino = destinoLocal,
 ): Promise<"running" | "stopped"> {
   const corriendo = await listProjectContainers(
+    destino.docker,
     projectSlug(clienteSlug, proyectoNombre),
   );
   return corriendo.length > 0 ? "running" : "stopped";
@@ -106,9 +113,11 @@ export async function iniciarProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   servicio?: string,
+  destino: Destino = destinoLocal,
 ): Promise<void> {
+  const { docker } = destino;
   const slug = projectSlug(clienteSlug, proyectoNombre);
-  const containers = await listProjectContainers(slug, true, servicio);
+  const containers = await listProjectContainers(docker, slug, true, servicio);
   for (const c of containers) {
     try {
       await docker.getContainer(c.Id).start();
@@ -123,9 +132,11 @@ export async function detenerProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   servicio?: string,
+  destino: Destino = destinoLocal,
 ): Promise<void> {
+  const { docker } = destino;
   const slug = projectSlug(clienteSlug, proyectoNombre);
-  const containers = await listProjectContainers(slug, false, servicio);
+  const containers = await listProjectContainers(docker, slug, false, servicio);
   for (const c of containers) {
     try {
       await docker.getContainer(c.Id).stop();
@@ -140,9 +151,11 @@ export async function restartProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   servicio?: string,
+  destino: Destino = destinoLocal,
 ): Promise<void> {
+  const { docker } = destino;
   const slug = projectSlug(clienteSlug, proyectoNombre);
-  const todos = await listProjectContainers(slug, true, servicio);
+  const todos = await listProjectContainers(docker, slug, true, servicio);
   // Crashed containers are what Reiniciar is pressed for. One that exited
   // cleanly (a one-shot job, or stopped on purpose) only comes back when its
   // Servicio is restarted by name.
@@ -166,21 +179,29 @@ export async function streamProyectoLogs(
   proyectoNombre: string,
   onLine: (servicio: string, line: string) => void,
   signal: AbortSignal,
+  destino: Destino = destinoLocal,
 ): Promise<{ sinContenedores: boolean }> {
   const slug = projectSlug(clienteSlug, proyectoNombre);
-  const containers = await listProjectContainers(slug, false);
+  const containers = await listProjectContainers(destino.docker, slug, false);
   if (containers.length === 0) return { sinContenedores: true };
   await Promise.all(
     containers.map((c) => {
       const serviceName =
         c.Labels["com.docker.compose.service"] ?? c.Names[0] ?? c.Id;
-      return streamContainerLogs(c.Id, serviceName, onLine, signal);
+      return streamContainerLogs(
+        destino.docker,
+        c.Id,
+        serviceName,
+        onLine,
+        signal,
+      );
     }),
   );
   return { sinContenedores: false };
 }
 
 async function streamContainerLogs(
+  docker: Docker,
   containerId: string,
   serviceName: string,
   onLine: (servicio: string, line: string) => void,
@@ -246,7 +267,9 @@ export async function eliminarContenedoresProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   { volumenes = false }: { volumenes?: boolean } = {},
+  destino: Destino = destinoLocal,
 ): Promise<void> {
+  const { docker } = destino;
   const label = [
     `com.docker.compose.project=${projectSlug(clienteSlug, proyectoNombre)}`,
   ];

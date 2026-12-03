@@ -111,7 +111,9 @@ vi.mock("dockerode", () => ({
   }),
 }));
 
+import Docker from "dockerode";
 import { ErrorProceso } from "@/lib/backups/procesos";
+import type { Destino } from "@/lib/destino";
 import {
   borrarFicherosProyecto,
   deployProyecto,
@@ -163,6 +165,39 @@ describe("deployProyecto", () => {
     expect(
       spawnArgs.some((a) => a.includes("docker-compose.network.yml")),
     ).toBe(false);
+  });
+
+  it("lanza Docker en el Destino del Proyecto: compose, red y limpieza", async () => {
+    const remoto: Destino = {
+      servidorId: "srv-1",
+      nombre: "hetzner-1",
+      docker: new Docker(),
+      proceso: (p) => ({
+        comando: "ssh",
+        args: ["hetzner-1", p.comando, ...p.args],
+        env: p.env,
+      }),
+    };
+
+    await deployProyecto({ ...baseParams, destino: remoto });
+
+    expect(mockSpawn).toHaveBeenCalledWith(
+      "ssh",
+      expect.arrayContaining(["hetzner-1", "docker", "compose"]),
+      expect.objectContaining({
+        env: expect.objectContaining({ DOCKER_BUILDKIT: "1" }),
+      }),
+    );
+    expect(mockExecFile).toHaveBeenCalledWith(
+      "ssh",
+      ["hetzner-1", "docker", "image", "prune", "-f"],
+      expect.any(Function),
+    );
+    expect(mockExecFile).not.toHaveBeenCalledWith(
+      "docker",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it("no escribe ningún archivo override de red", async () => {

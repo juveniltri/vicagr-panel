@@ -20,7 +20,8 @@ import {
   generarOverrideLogging,
   LIMITE_LOGS,
 } from "@/lib/compose";
-import { docker } from "./client";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "./destino";
 import { asegurarRedCliente } from "./networks";
 import { estadoDeContenedor } from "./proyectos";
 import { conectarTraefikARed } from "./traefik";
@@ -109,7 +110,8 @@ async function conectarContenedoresARedCliente(
   puerto: number,
   servicio: string | undefined,
   serviciosConRuta: string[],
-  onLog?: (line: string) => void,
+  onLog: ((line: string) => void) | undefined,
+  { docker }: Destino,
 ): Promise<void> {
   try {
     const redNombre = `cliente-${clienteSlug}-network`;
@@ -327,9 +329,11 @@ export const TIEMPOS_SALUD = {
 // healthy.
 async function esperarContenedoresSanos(
   projectSlug: string,
+  destino: Destino,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const { docker } = destino;
   const inicio = Date.now();
   const nombre = (c: { Labels?: Record<string, string>; Id: string }) =>
     c.Labels?.["com.docker.compose.service"] ?? c.Id.slice(0, 12);
@@ -345,12 +349,14 @@ async function esperarContenedoresSanos(
       return estado === "error" || estado === "deploying";
     });
     if (caido) {
-      const { stdout, stderr } = await execFileAsync("docker", [
-        "logs",
-        "--tail",
-        "20",
-        caido.Id,
-      ]).catch(() => ({ stdout: "", stderr: "" }));
+      const logs = destino.proceso({
+        comando: "docker",
+        args: ["logs", "--tail", "20", caido.Id],
+      });
+      const { stdout, stderr } = await execFileAsync(
+        logs.comando,
+        logs.args,
+      ).catch(() => ({ stdout: "", stderr: "" }));
       throw new Error(
         [
           `El Servicio «${nombre(caido)}» no arrancó: ${caido.Status}`,
@@ -467,17 +473,23 @@ function generarDockerComposeConImage(params: {
 }
 
 function spawnDockerCompose(
+  destino: Destino,
   args: string[],
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<string> {
+  const p = destino.proceso({
+    comando: "docker",
+    args,
+    env: { DOCKER_BUILDKIT: "1" },
+  });
   return new Promise((resolve, reject) => {
     let collected = "";
     // NOTE: on abort only the docker CLI gets the signal. On Linux it forwards it
     // to the compose plugin and BuildKit drops the build; on Windows the
     // docker-compose.exe child survives and finishes the build (dev only).
-    const proc = spawn("docker", args, {
-      env: { ...process.env, DOCKER_BUILDKIT: "1" },
+    const proc = spawn(p.comando, p.args, {
+      env: { ...process.env, ...p.env },
       signal,
     });
 
@@ -512,17 +524,19 @@ function spawnDockerCompose(
 // Every build leaves the previous image untagged and adds build cache; without
 // pruning the VPS disk fills up. Rollback rebuilds from the commit, so the old
 // images are not needed; cache used in the last week is kept for fast builds.
-async function limpiarDisco(onLog?: (line: string) => void): Promise<void> {
+async function limpiarDisco(
+  destino: Destino,
+  onLog?: (line: string) => void,
+): Promise<void> {
   onLog?.("→ Liberando espacio (imágenes sin uso y caché de build antigua)...");
   try {
-    await execFileAsync("docker", ["image", "prune", "-f"]);
-    await execFileAsync("docker", [
-      "builder",
-      "prune",
-      "-f",
-      "--filter",
-      "until=168h",
-    ]);
+    for (const args of [
+      ["image", "prune", "-f"],
+      ["builder", "prune", "-f", "--filter", "until=168h"],
+    ]) {
+      const p = destino.proceso({ comando: "docker", args });
+      await execFileAsync(p.comando, p.args);
+    }
   } catch (err) {
     log.warn({ err }, "No se pudo liberar espacio tras el deploy");
   }
@@ -530,20 +544,21 @@ async function limpiarDisco(onLog?: (line: string) => void): Promise<void> {
 
 // As root in a helper container: the files belong to the app's user, which the
 // Panel (uid 1001) can neither create nor delete.
-const enVolumen = (rutaHost: string, ...comando: string[]) => ({
-  comando: "docker",
-  args: [
-    "run",
-    "--rm",
-    "-i",
-    "--network",
-    "none",
-    "-v",
-    `${rutaHost}:/destino`,
-    IMAGEN_AUXILIAR,
-    ...comando,
-  ],
-});
+const enVolumen = (destino: Destino, rutaHost: string, ...comando: string[]) =>
+  destino.proceso({
+    comando: "docker",
+    args: [
+      "run",
+      "--rm",
+      "-i",
+      "--network",
+      "none",
+      "-v",
+      `${rutaHost}:/destino`,
+      IMAGEN_AUXILIAR,
+      ...comando,
+    ],
+  });
 
 // A Volumen is an empty host folder mounted over the container path. Without
 // this, what the image has there is hidden and what the container created at
@@ -555,10 +570,13 @@ async function sembrarVolumenesNuevos(params: {
   projectSlug: string;
   composeFile: string;
   imagen: string | null;
+  destino: Destino;
   onLog?: (line: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { projectSlug, composeFile, imagen, onLog, signal } = params;
+  const { projectSlug, composeFile, imagen, destino, onLog, signal } = params;
+  const docker = (...args: string[]) =>
+    destino.proceso({ comando: "docker", args });
   const vacios: typeof params.volumenes = [];
   for (const v of params.volumenes) {
     // The checkout can bring a link where the Volumen goes: the compose and the
@@ -572,7 +590,7 @@ async function sembrarVolumenesNuevos(params: {
   }
   if (!vacios.length) return;
 
-  const [previo] = await docker.listContainers({
+  const [previo] = await destino.docker.listContainers({
     all: true,
     filters: {
       label: [
@@ -586,6 +604,7 @@ async function sembrarVolumenesNuevos(params: {
   if (!origen) {
     onLog?.("→ Preparando la imagen para rellenar los volúmenes nuevos...");
     await spawnDockerCompose(
+      destino,
       [
         "compose",
         "-p",
@@ -598,11 +617,8 @@ async function sembrarVolumenesNuevos(params: {
       signal,
     );
     // Compose names the image it builds <proyecto>-<servicio>.
-    const creado = await ejecutar(
-      "docker",
-      ["create", imagen ?? `${projectSlug}-app`],
-      { signal },
-    );
+    const crear = docker("create", imagen ?? `${projectSlug}-app`);
+    const creado = await ejecutar(crear.comando, crear.args, { signal });
     origen = temporal = creado.trim();
   }
 
@@ -611,11 +627,8 @@ async function sembrarVolumenesNuevos(params: {
       onLog?.(`→ Copiando al volumen lo que había en ${rutaContenedor}...`);
       try {
         await encadenar(
-          {
-            comando: "docker",
-            args: ["cp", `${origen}:${rutaContenedor}/.`, "-"],
-          },
-          enVolumen(rutaHost, "tar", "-x", "-C", "/destino"),
+          docker("cp", `${origen}:${rutaContenedor}/.`, "-"),
+          enVolumen(destino, rutaHost, "tar", "-x", "-C", "/destino"),
           { signal },
         );
       } catch (err) {
@@ -628,6 +641,7 @@ async function sembrarVolumenesNuevos(params: {
         // Half a copy would pass for a seeded Volumen on the next deploy, which
         // would then recreate the container and lose the rest.
         const vaciar = enVolumen(
+          destino,
           rutaHost,
           "find",
           "/destino",
@@ -640,8 +654,10 @@ async function sembrarVolumenesNuevos(params: {
       }
     }
   } finally {
-    if (temporal)
-      await ejecutar("docker", ["rm", "-f", temporal], {}).catch(() => {});
+    if (temporal) {
+      const borrar = docker("rm", "-f", temporal);
+      await ejecutar(borrar.comando, borrar.args, {}).catch(() => {});
+    }
   }
 }
 
@@ -653,6 +669,7 @@ const UID_NODE = 1000;
 // handed-over Volumen is not walked on every deploy.
 async function entregarVolumenesANode(
   volumenes: Array<{ rutaHost: string }>,
+  destino: Destino,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -661,6 +678,7 @@ async function entregarVolumenesANode(
     if (!info || info.uid === UID_NODE) continue;
     onLog?.("→ Ajustando el propietario del volumen al usuario de la app...");
     const entregar = enVolumen(
+      destino,
       rutaHost,
       "chown",
       "-R",
@@ -693,6 +711,7 @@ export async function deployProyecto(params: {
   serviciosConRuta?: string[];
   onLog?: (line: string) => void;
   signal?: AbortSignal;
+  destino?: Destino;
 }): Promise<{ output: string; sha: string }> {
   const {
     tipo,
@@ -713,6 +732,7 @@ export async function deployProyecto(params: {
     signal,
   } = params;
   const volumenes = params.volumenes ?? [];
+  const destino = params.destino ?? destinoLocal;
 
   const puerto = params.puerto ?? 3000;
   const repoDir = `${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`;
@@ -976,13 +996,14 @@ export async function deployProyecto(params: {
           projectSlug,
           composeFile,
           imagen: tipo === "image" ? imagenUrl! : null,
+          destino,
           onLog,
           signal,
         });
       if (tipo === "nodejs")
-        await entregarVolumenesANode(volumenes, onLog, signal);
+        await entregarVolumenesANode(volumenes, destino, onLog, signal);
       onLog?.("→ Construyendo e iniciando contenedores...");
-      output = await spawnDockerCompose(composeArgs, onLog, signal);
+      output = await spawnDockerCompose(destino, composeArgs, onLog, signal);
     } finally {
       if (escribioEnvLocal) {
         await unlink(`${repoDir}/.env.local`).catch(() => {});
@@ -995,11 +1016,11 @@ export async function deployProyecto(params: {
       }
     }
 
-    await esperarContenedoresSanos(projectSlug, onLog, signal);
+    await esperarContenedoresSanos(projectSlug, destino, onLog, signal);
 
     onLog?.("→ Conectando red y proxy...");
-    await asegurarRedCliente(clienteSlug);
-    await conectarTraefikARed(clienteSlug);
+    await asegurarRedCliente(clienteSlug, destino);
+    await conectarTraefikARed(clienteSlug, destino);
     await conectarContenedoresARedCliente(
       projectSlug,
       clienteSlug,
@@ -1007,9 +1028,10 @@ export async function deployProyecto(params: {
       servicioObjetivo,
       params.serviciosConRuta ?? [],
       onLog,
+      destino,
     );
 
-    await limpiarDisco(onLog);
+    await limpiarDisco(destino, onLog);
 
     onLog?.("✓ Deploy completado");
     return { output, sha: capturedSha };
@@ -1027,6 +1049,7 @@ export async function borrarFicherosProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   borrarDatos: boolean,
+  destino: Destino = destinoLocal,
 ): Promise<void> {
   const clienteDir = `${env.REPOS_DIR}/${clienteSlug}`;
   const repoDir = `${clienteDir}/${proyectoNombre}`;
@@ -1046,6 +1069,7 @@ export async function borrarFicherosProyecto(
   if (!borrarDatos) return;
   // As root in a helper container: the data belongs to the containers' users.
   const borrar = enVolumen(
+    destino,
     clienteDir,
     "rm",
     "-rf",

@@ -1,11 +1,15 @@
-import { docker } from "./client";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "./destino";
 import { logger } from "@/lib/logger";
 
 const log = logger.child({ module: "docker" });
 
 const nombreRed = (clienteSlug: string) => `cliente-${clienteSlug}-network`;
 
-export async function asegurarRedCliente(clienteSlug: string): Promise<void> {
+export async function asegurarRedCliente(
+  clienteSlug: string,
+  { docker }: Destino = destinoLocal,
+): Promise<void> {
   try {
     const nombre = nombreRed(clienteSlug);
     const redes = await docker.listNetworks({ filters: { name: [nombre] } });
@@ -19,7 +23,10 @@ export async function asegurarRedCliente(clienteSlug: string): Promise<void> {
   }
 }
 
-export async function eliminarRedCliente(clienteSlug: string): Promise<void> {
+export async function eliminarRedCliente(
+  clienteSlug: string,
+  { docker }: Destino = destinoLocal,
+): Promise<void> {
   try {
     const nombre = nombreRed(clienteSlug);
     const redes = await docker.listNetworks({ filters: { name: [nombre] } });
