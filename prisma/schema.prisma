@@ -52,45 +52,65 @@ model Credencial {
   authTag               String
   proyectos             Proyecto[]
   configuracionesBackup ConfiguracionBackup[]
+  servidores            Servidor[]
   creadoEn              DateTime              @default(now())
   actualizadoEn         DateTime              @updatedAt
 }
 
+// A remote machine the Panel deploys to over SSH. The local one has no row.
+model Servidor {
+  id               String     @id @default(cuid())
+  nombre           String     @unique
+  host             String
+  puerto           Int        @default(22)
+  usuario          String
+  credencialId     String
+  credencial       Credencial @relation(fields: [credencialId], references: [id], onDelete: Restrict)
+  // The host key the user accepted; ssh never accepts another on its own.
+  hostKeyTipo      String
+  hostKeyClave     String
+  ultimoContactoEn DateTime?
+  ultimoError      String?
+  dockerVersion    String?
+  creadoEn         DateTime   @default(now())
+  actualizadoEn    DateTime   @updatedAt
+}
+
 model Proyecto {
-  id                   String            @id @default(cuid())
-  nombre               String
-  cliente              Cliente           @relation(fields: [clienteId], references: [id])
-  clienteId            String
-  estado               EstadoServicio    @default(stopped)
-  repositorioUrl       String?
-  rama                 String            @default("main")
-  autoDeployHabilitado Boolean           @default(false)
-  ultimoDeployEn       DateTime?
-  ultimoDeployRama     String?
-  credencialId         String?
-  credencial           Credencial?       @relation(fields: [credencialId], references: [id], onDelete: SetNull)
-  tipo                 TipoProyecto      @default(compose)
-  puerto               Int?
-  imagenUrl            String?
-  dockerfilePath       String?
-  buildCommand         String?
-  startCommand         String?
-  composeContent       String?           @db.Text
-  backupsHabilitados   Boolean           @default(true)
+  id                    String            @id @default(cuid())
+  nombre                String
+  cliente               Cliente           @relation(fields: [clienteId], references: [id])
+  clienteId             String
+  estado                EstadoServicio    @default(stopped)
+  repositorioUrl        String?
+  rama                  String            @default("main")
+  autoDeployHabilitado  Boolean           @default(false)
+  ultimoDeployEn        DateTime?
+  ultimoDeployRama      String?
+  credencialId          String?
+  credencial            Credencial?       @relation(fields: [credencialId], references: [id], onDelete: SetNull)
+  tipo                  TipoProyecto      @default(compose)
+  puerto                Int?
+  imagenUrl             String?
+  dockerfilePath        String?
+  buildCommand          String?
+  startCommand          String?
+  composeContent        String?           @db.Text
+  backupsHabilitados    Boolean           @default(true)
   // Applied to the composes the Panel generates; a compose Proyecto sets its own.
-  limiteMemoriaMb      Int               @default(1024)
-  limiteCpus           Float             @default(1)
+  limiteMemoriaMb       Int               @default(1024)
+  limiteCpus            Float             @default(1)
   // Without one, GITHUB_WEBHOOK_SECRET signs its pushes.
   secretoWebhookCifrado String?
   secretoWebhookIv      String?
   secretoWebhookAuthTag String?
-  elementosBackup      ElementoBackup[]
-  variables            VariableEntorno[]
-  deploys              Deploy[]
-  volumenes            Volumen[]
-  rutas                RutaProyecto[]
-  creadoEn             DateTime          @default(now())
-  actualizadoEn        DateTime          @updatedAt
+  elementosBackup       ElementoBackup[]
+  variables             VariableEntorno[]
+  deploys               Deploy[]
+  volumenes             Volumen[]
+  rutas                 RutaProyecto[]
+  creadoEn              DateTime          @default(now())
+  actualizadoEn         DateTime          @updatedAt
 
   @@unique([clienteId, nombre])
 }

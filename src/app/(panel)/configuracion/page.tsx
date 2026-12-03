@@ -9,11 +9,13 @@ import { ConfiguracionDeploys } from "@/components/dashboard/ConfiguracionDeploy
 import { ConfiguracionNotificaciones } from "@/components/dashboard/ConfiguracionNotificaciones";
 import { ConfiguracionProxy } from "@/components/dashboard/ConfiguracionProxy";
 import { GestionCredenciales } from "@/components/dashboard/GestionCredenciales";
+import { GestionServidores } from "@/components/dashboard/GestionServidores";
 import { PageHeader } from "@/components/layout/PageHeader";
 
 const SECCIONES = [
   { id: "notificaciones", etiqueta: "Notificaciones" },
   { id: "deploys", etiqueta: "Deploys" },
+  { id: "servidores", etiqueta: "Servidores" },
   { id: "proxy", etiqueta: "Proxy" },
   { id: "backups", etiqueta: "Backups" },
   { id: "credenciales", etiqueta: "Credenciales SSH" },
@@ -57,6 +59,8 @@ export default async function ConfiguracionPage({
       : null;
 
   const proxy = seccion === "proxy" ? await api.proxy.obtener() : null;
+  const servidores =
+    seccion === "servidores" ? await api.servidores.listar() : null;
 
   const webhookUrl = `${env.NEXTAUTH_URL}/api/webhooks/github`;
 
@@ -113,6 +117,21 @@ export default async function ConfiguracionPage({
               <Tarjeta>
                 <ConfiguracionDeploys
                   timeoutMinutos={configDeploys.timeoutMinutos}
+                />
+              </Tarjeta>
+            </>
+          )}
+
+          {servidores && (
+            <>
+              <Encabezado
+                titulo="Servidores"
+                descripcion="Máquinas donde el Panel despliega Proyectos además de la suya. Entra por SSH con una de las Credenciales SSH y solo acepta la host key que confirmes."
+              />
+              <Tarjeta>
+                <GestionServidores
+                  servidores={servidores}
+                  credenciales={credenciales}
                 />
               </Tarjeta>
             </>

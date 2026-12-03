@@ -302,6 +302,98 @@ export async function eliminarCredencialAction(id: string) {
   }
 }
 
+type DatosServidor = {
+  nombre: string;
+  host: string;
+  puerto: number;
+  usuario: string;
+  credencialId: string;
+};
+type HostKeyServidor = { tipo: string; clave: string };
+
+export async function escanearServidorAction(host: string, puerto: number) {
+  try {
+    const api = await createServerCaller();
+    return { claves: await api.servidores.escanear({ host, puerto }) };
+  } catch (err) {
+    return { error: parseTRPCError(err, "No se pudo leer la host key") };
+  }
+}
+
+export async function crearServidorAction(
+  datos: DatosServidor,
+  hostKey: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.crear({
+      ...datos,
+      hostKey: hostKey as Parameters<typeof api.servidores.crear>[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al crear el servidor") };
+  }
+}
+
+export async function editarServidorAction(
+  id: string,
+  datos: DatosServidor,
+  hostKey?: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.editar({
+      id,
+      ...datos,
+      hostKey: hostKey as Parameters<
+        typeof api.servidores.editar
+      >[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al editar el servidor") };
+  }
+}
+
+export async function aceptarHostKeyServidorAction(
+  id: string,
+  hostKey: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.aceptarHostKey({
+      id,
+      hostKey: hostKey as Parameters<
+        typeof api.servidores.aceptarHostKey
+      >[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al aceptar la host key") };
+  }
+}
+
+export async function probarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.probar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      paso: "conexion" as const,
+      error: "otro",
+      mensaje: parseTRPCError(err, "Error al probar la conexión"),
+    };
+  }
+}
+
+export async function eliminarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.eliminar({ id });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al eliminar el servidor") };
+  }
+}
+
 export async function asignarCredencialAction(
   proyectoId: string,
   credencialId: string | null,
