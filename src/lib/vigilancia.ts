@@ -5,6 +5,7 @@ import { comprobarSalud } from "@/lib/health";
 import { logger } from "@/lib/logger";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { prisma } from "@/lib/prisma";
+import { comprobarServidores } from "@/lib/servidores/estado";
 import { obtenerMetricas } from "@/lib/system/metrics";
 
 const log = logger.child({ module: "vigilancia" });
@@ -174,5 +175,6 @@ export function iniciarVigilancia(): void {
     void reconciliarEstados();
     comprobarDisco();
     void enviarLatido();
+    void comprobarServidores();
   }, 60_000);
 }

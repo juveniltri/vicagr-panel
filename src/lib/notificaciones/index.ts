@@ -12,7 +12,8 @@ const log = logger.child({ module: "notificaciones" });
 export interface PayloadNotificacion {
   // "servicio": a Proyecto fell (error) or came back (exito) on its own.
   // "disco": the VPS disk filled up (error) or freed up again (exito).
-  evento?: "deploy" | "backup" | "servicio" | "disco";
+  // "servidor": the Panel lost (error) or regained (exito) a remote Servidor.
+  evento?: "deploy" | "backup" | "servicio" | "disco" | "servidor";
   proyectoNombre: string;
   clienteSlug: string;
   rama: string;

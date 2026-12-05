@@ -8,9 +8,12 @@ import {
   editarServidorAction,
   eliminarServidorAction,
   escanearServidorAction,
+  prepararServidorAction,
   probarServidorAction,
+  reconectarServidorAction,
 } from "@/app/(panel)/actions";
 import { formatHace } from "@/lib/formatHace";
+import type { MetricasSistema } from "@/lib/system/metrics";
 
 export type ServidorFila = {
   id: string;
@@ -25,6 +28,9 @@ export type ServidorFila = {
   ultimoContactoEn: Date | null;
   ultimoError: string | null;
   dockerVersion: string | null;
+  metricas: MetricasSistema | null;
+  contenedores: number | null;
+  preparadoEn: Date | null;
 };
 
 type Credencial = { id: string; nombre: string };
@@ -32,6 +38,8 @@ type HostKey = { tipo: string; clave: string; huella: string };
 type Prueba =
   | { ok: true; dockerVersion: string }
   | { ok: false; error: string; mensaje: string };
+type Preparacion =
+  "preparando" | { ok: true } | { ok: false; mensaje: string; log?: string };
 
 const ERRORES_HOST_KEY = ["host_key_cambiada", "host_key_desconocida"];
 
@@ -47,13 +55,25 @@ export function GestionServidores({
   const [pruebas, setPruebas] = useState<Record<string, Prueba | "probando">>(
     {},
   );
+  const [preparaciones, setPreparaciones] = useState<
+    Record<string, Preparacion>
+  >({});
   const [confirmarBorrado, setConfirmarBorrado] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function probar(id: string) {
+  async function probar(id: string, reconectar = false) {
     setPruebas((p) => ({ ...p, [id]: "probando" }));
-    const resultado = await probarServidorAction(id);
+    const resultado = await (reconectar
+      ? reconectarServidorAction(id)
+      : probarServidorAction(id));
     setPruebas((p) => ({ ...p, [id]: resultado }));
+    router.refresh();
+  }
+
+  async function preparar(id: string) {
+    setPreparaciones((p) => ({ ...p, [id]: "preparando" }));
+    const resultado = await prepararServidorAction(id);
+    setPreparaciones((p) => ({ ...p, [id]: resultado }));
     router.refresh();
   }
 
@@ -87,8 +107,11 @@ export function GestionServidores({
             key={s.id}
             servidor={s}
             prueba={pruebas[s.id]}
+            preparacion={preparaciones[s.id]}
             confirmandoBorrado={confirmarBorrado === s.id}
             onProbar={() => probar(s.id)}
+            onReconectar={() => probar(s.id, true)}
+            onPreparar={() => preparar(s.id)}
             onEditar={() => setFormulario(s.id)}
             onBorrar={() => setConfirmarBorrado(s.id)}
             onConfirmarBorrado={() => eliminar(s.id)}
@@ -123,8 +146,11 @@ export function GestionServidores({
 function FilaServidor({
   servidor: s,
   prueba,
+  preparacion,
   confirmandoBorrado,
   onProbar,
+  onReconectar,
+  onPreparar,
   onEditar,
   onBorrar,
   onConfirmarBorrado,
@@ -133,8 +159,11 @@ function FilaServidor({
 }: {
   servidor: ServidorFila;
   prueba: Prueba | "probando" | undefined;
+  preparacion: Preparacion | undefined;
   confirmandoBorrado: boolean;
   onProbar: () => void;
+  onReconectar: () => void;
+  onPreparar: () => void;
   onEditar: () => void;
   onBorrar: () => void;
   onConfirmarBorrado: () => void;
@@ -143,6 +172,9 @@ function FilaServidor({
 }) {
   const fallo =
     prueba && prueba !== "probando" && !prueba.ok ? prueba : undefined;
+  const ocupado = prueba === "probando" || preparacion === "preparando";
+  const sinConexion =
+    !!fallo || ((!prueba || prueba === "probando") && !!s.ultimoError);
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -162,8 +194,19 @@ function FilaServidor({
             </>
           ) : (
             <>
-              <Btn onClick={onProbar} disabled={prueba === "probando"}>
-                {prueba === "probando" ? "Probando…" : "Probar conexión"}
+              {sinConexion ? (
+                <Btn onClick={onReconectar} disabled={ocupado}>
+                  {prueba === "probando" ? "Reconectando…" : "Reconectar"}
+                </Btn>
+              ) : (
+                <Btn onClick={onProbar} disabled={ocupado}>
+                  {prueba === "probando" ? "Probando…" : "Probar conexión"}
+                </Btn>
+              )}
+              <Btn onClick={onPreparar} disabled={ocupado}>
+                {preparacion === "preparando"
+                  ? "Preparando…"
+                  : "Preparar servidor"}
               </Btn>
               <Btn onClick={onEditar}>Editar</Btn>
               <Btn onClick={onBorrar} aria-label={`Eliminar ${s.nombre}`}>
@@ -173,9 +216,11 @@ function FilaServidor({
           )}
         </div>
       </div>
+      <Recursos servidor={s} />
       <span className="font-mono text-[11px] text-text-muted break-all">
         {s.hostKeyTipo} {s.huella} · clave {s.credencialNombre}
       </span>
+      <ResultadoPreparar preparacion={preparacion} />
       {fallo && (
         <p role="alert" className="font-body text-xs text-state-error">
           {fallo.mensaje}
@@ -185,6 +230,58 @@ function FilaServidor({
         <AceptarHostKey servidor={s} onAceptada={onHostKeyAceptada} />
       )}
     </li>
+  );
+}
+
+function Recursos({ servidor: s }: { servidor: ServidorFila }) {
+  const m = s.metricas;
+  const partes = [
+    ...(m
+      ? [
+          `CPU ${Math.round(m.cpu)} %`,
+          `RAM ${m.ram.usado}/${m.ram.total} GB`,
+          `Disco ${m.disco.usado}/${m.disco.total} GB`,
+        ]
+      : []),
+    ...(s.contenedores !== null
+      ? [
+          `${s.contenedores} contenedor${s.contenedores === 1 ? "" : "es"} en marcha`,
+        ]
+      : []),
+    s.preparadoEn
+      ? `Traefik preparado ${formatHace(new Date(s.preparadoEn))}`
+      : "Sin preparar",
+  ];
+  return (
+    <span className="font-body text-xs text-text-secondary">
+      {partes.join(" · ")}
+    </span>
+  );
+}
+
+function ResultadoPreparar({
+  preparacion,
+}: {
+  preparacion: Preparacion | undefined;
+}) {
+  if (!preparacion || preparacion === "preparando") return null;
+  if (preparacion.ok)
+    return (
+      <p role="status" className="font-body text-xs text-state-running">
+        Servidor preparado: red vicagr-net creada y Traefik en marcha.
+      </p>
+    );
+  return (
+    <div className="flex flex-col gap-1">
+      <p role="alert" className="font-body text-xs text-state-error">
+        {preparacion.mensaje}
+      </p>
+      {preparacion.log && (
+        <pre className="max-h-48 overflow-auto rounded-[var(--radius-sm)] bg-elevated p-2 font-mono text-[11px] text-text-secondary whitespace-pre-wrap">
+          {preparacion.log}
+        </pre>
+      )}
+    </div>
   );
 }
 

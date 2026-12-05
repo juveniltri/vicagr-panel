@@ -22,6 +22,18 @@ async function encontrarContenedorTraefik(docker: Docker) {
   );
 }
 
+// A remote Traefik runs the Panel's version: an upgrade (Dependabot bumps the
+// Panel's compose) reaches every Servidor the next time it is prepared.
+export async function imagenTraefikLocal(): Promise<string | null> {
+  try {
+    return (
+      (await encontrarContenedorTraefik(destinoLocal.docker))?.Image ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function estadoTraefik({
   docker,
 }: Destino = destinoLocal): Promise<"ok" | "error"> {

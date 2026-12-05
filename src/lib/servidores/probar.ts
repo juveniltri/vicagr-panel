@@ -3,6 +3,7 @@ import { clasificarErrorSsh, type DatosConexion } from "./ssh";
 
 export type Ejecutor = (
   p: Proceso,
+  entrada?: string,
 ) => Promise<{ codigo: number | null; stdout: string; stderr: string }>;
 
 export type PasoPrueba =
@@ -28,7 +29,7 @@ function fallo(paso: PasoPrueba, error: string, mensaje: string) {
   return { ok: false as const, paso, error, mensaje };
 }
 
-function falloConexion(s: DatosConexion, stderr: string) {
+export function falloConexion(s: DatosConexion, stderr: string) {
   const error = clasificarErrorSsh(stderr);
   const mensajes: Record<typeof error, string> = {
     no_responde: `No responde: ${s.host}:${s.puerto} no acepta conexiones (apagado, cortafuegos o Tailscale caído).`,

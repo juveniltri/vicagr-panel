@@ -2,8 +2,8 @@
 
 Guía única para el Panel en una VPS: **instalarlo desde cero** (§ A), **actualizarlo** a una
 versión nueva (§ B, con los pasos concretos de cada versión), **configurar Cloudflare** (§ C), el
-**acceso de emergencia** (§ D), **problemas frecuentes** (§ E) e **instalar Pocket ID y entrar con
-él** (§ F). Para reconstruir el Panel desde
+**acceso de emergencia** (§ D), **problemas frecuentes** (§ E), **instalar Pocket ID y entrar con
+él** (§ F) y **desplegar en otros VPS** (§ G). Para reconstruir el Panel desde
 una copia de seguridad en otra VPS: `docs/recuperacion.md`.
 
 Los comandos se ejecutan en la VPS como `root` salvo que se diga otra cosa. El repositorio vive
@@ -972,3 +972,123 @@ cambia la versión de la imagen en el editor de compose y haz **Deploy**.
   Si el servidor está bien, prueba otro navegador o regístrala desde el móvil, abriendo allí Pocket ID:
   el aviso «Passkey no encontrada» solo indica que aún no tienes ninguna.
 - **Te has quedado sin sesión antes de registrar la primera passkey:** usa el comando de § F8.
+
+---
+
+## G. Servidores remotos (desplegar en otros VPS)
+
+El Panel puede gestionar otros VPS además del suyo. Entra en ellos por SSH con una clave que solo
+vive en su memoria y no abre ningún puerto en su máquina: toda conexión sale del Panel. Diseño
+completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
+
+> De momento el Panel conecta con los servidores, vigila su estado y levanta su Traefik. Desplegar
+> Proyectos en ellos llega en la siguiente versión.
+
+### G1. Tailscale
+
+El SSH de los servidores no queda abierto a Internet: el Panel llega a ellos por
+[Tailscale](https://tailscale.com). En la máquina del Panel y en cada VPS:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+tailscale up --advertise-tags=tag:panel   # en la máquina del Panel
+tailscale up --advertise-tags=tag:vps     # en cada VPS
+tailscale ip -4                           # la IP 100.x.y.z que se pone en el Panel
+```
+
+En la consola de Tailscale (**Access controls**), que el Panel solo llegue al 22 de los VPS y nada
+vaya en sentido contrario:
+
+```json
+{
+  "tagOwners": {
+    "tag:panel": ["autogroup:admin"],
+    "tag:vps": ["autogroup:admin"]
+  },
+  "acls": [{ "action": "accept", "src": ["tag:panel"], "dst": ["tag:vps:22"] }]
+}
+```
+
+Desactiva **Key expiry** en las máquinas etiquetadas para que no se caigan a los 180 días.
+
+> Sin Tailscale también funciona con la IP pública del VPS y el 22 abierto: prepara el servidor con
+> `--sin-tailscale` (§ G3). La clave sigue siendo la única forma de entrar y fail2ban corta los
+> intentos repetidos.
+
+### G2. Firewall del VPS
+
+En el firewall del proveedor, solo **80** y **443** de entrada. El 22 queda cerrado: el Panel entra por
+la tailnet y, en una emergencia, se usa la consola web del proveedor (Hetzner: **Console**).
+
+### G3. Preparar el VPS
+
+1. En el Panel, **Configuración → Credenciales SSH**: genera una clave para este servidor (mejor una
+   por servidor) y copia su clave pública.
+2. En el VPS, como `root` (desde la consola del proveedor o por SSH antes de cerrar el 22):
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/juveniltri/vicagr-panel/master/scripts/preparar-servidor.sh
+   less preparar-servidor.sh   # léelo antes de ejecutarlo
+   bash preparar-servidor.sh "ssh-ed25519 AAAA… vicagr-panel"
+   ```
+
+   Opciones: `--sin-tailscale` (la clave vale desde cualquier IP) y `--permitir <usuario>` (otro
+   usuario que pueda seguir entrando por SSH; sin él, solo `vicagr`).
+
+El script se puede repetir. Instala Docker con compose, git y fail2ban. Crea el usuario `vicagr` sin
+contraseña ni sudo, en el grupo `docker`. Crea `/var/vicagr/{repos,traefik/dynamic,traefik/static}`
+y autoriza la clave del Panel con `restrict,port-forwarding,from="100.64.0.0/10"`. En `sshd` desactiva
+el root y las contraseñas, y deja entrar solo a `vicagr`. Al final muestra la huella del servidor.
+
+> El grupo `docker` equivale a root: no hay forma de desplegar contenedores sin ese poder. Lo que
+> se limita es quién llega a ese usuario: solo la clave del Panel y solo desde la tailnet.
+
+### G4. Darlo de alta en el Panel
+
+**Configuración → Servidores → + Servidor**: nombre, host (la IP de Tailscale), puerto 22, usuario
+`vicagr` y la clave del paso G3. **Leer la host key** muestra la huella que presenta el servidor:
+acéptala solo si coincide con la que mostró el script. Si el servidor cambia de host key (por ejemplo,
+al reinstalarlo), el Panel deja de conectar hasta que aceptes la nueva a mano.
+
+**Probar conexión** comprueba, por orden, la conexión, Docker, compose, git y que puede escribir en
+`/var/vicagr`. Se para en el primer paso que falla y dice qué hacer.
+
+### G5. Preparar el servidor desde el Panel
+
+**Preparar servidor** deja el VPS listo para recibir Proyectos:
+
+- Marca el servidor como de este Panel en `/var/vicagr/.panel-id`. Si ya lo gestiona otro Panel,
+  se niega a seguir, porque los dos se pisarían la configuración de Traefik. Si es un VPS reutilizado
+  y ese Panel ya no existe, borra el fichero.
+- Crea la red `vicagr-net`.
+- Levanta Traefik con la misma versión que el del Panel, con su compose en
+  `/var/vicagr/traefik/compose.yml` y los certificados en el volumen `vicagr_letsencrypt`.
+- Le aplica la configuración de **Configuración → Proxy**, con el token de Cloudflare si lo hay.
+  Si Traefik no arranca con ella, vuelve a la anterior y muestra su log.
+
+Repítelo después de cambiar la configuración del Proxy o al actualizar el Panel a una versión con
+otro Traefik: el remoto no se actualiza solo.
+
+### G6. Estado y avisos
+
+Cada minuto el Panel lee la CPU, la RAM y el disco de cada servidor, los contenedores en marcha y la
+versión de Docker. Lo muestra en **Configuración → Servidores** y en la tarjeta **VPS** del
+Dashboard. Si un servidor falla dos lecturas seguidas, avisa con **Servidor sin conexión** por los
+canales de notificación, y con **Servidor recuperado** cuando vuelve.
+
+Los Proyectos de un servidor sin conexión siguen funcionando: cada VPS tiene su Traefik, que renueva
+sus certificados, y los contenedores tienen `restart: unless-stopped`. Sin el Panel se pierden los
+deploys, la vigilancia y las copias, no el servicio.
+
+### G7. Problemas frecuentes
+
+- **«No responde»:** comprueba `tailscale status` en las dos máquinas y que la ACL de § G1 deja pasar
+  al 22. Desde la máquina del Panel: `nc -vz <ip-tailscale> 22`.
+- **«Clave rechazada para el usuario vicagr»:** la clave pública no está en
+  `/home/vicagr/.ssh/authorized_keys`, o el Panel no llega desde la tailnet (`from=`). Vuelve a
+  ejecutar el script con la clave correcta o con `--sin-tailscale`.
+- **«Sin permiso sobre Docker»:** `usermod -aG docker vicagr`. Si el Panel tenía una conexión
+  abierta de antes, pulsa **Reconectar**.
+- **Lleva un rato sin conexión aunque el VPS ya responde:** **Reconectar** cierra la conexión que
+  el Panel mantiene abierta y conecta de nuevo.
+- **«Este servidor lo gestiona otro Panel»:** ver § G5.

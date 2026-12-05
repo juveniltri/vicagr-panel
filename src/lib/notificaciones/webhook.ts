@@ -30,10 +30,16 @@ function destinoDe(url: string): Destino {
 // "Deploy error", "Backup exito", "Proyecto caído"…, shared by every channel.
 // Falls and disk alerts have no branch or commit to show.
 export function esAvisoDeEstado(p: PayloadNotificacion): boolean {
-  return p.evento === "servicio" || p.evento === "disco";
+  return (
+    p.evento === "servicio" || p.evento === "disco" || p.evento === "servidor"
+  );
 }
 
 export function asuntoNotificacion(p: PayloadNotificacion): string {
+  if (p.evento === "servidor")
+    return p.resultado === "exito"
+      ? "Servidor recuperado"
+      : "Servidor sin conexión";
   if (p.evento === "disco")
     return p.resultado === "exito" ? "Disco recuperado" : "Disco casi lleno";
   if (p.evento === "servicio")

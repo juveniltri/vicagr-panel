@@ -300,6 +300,23 @@ describe("enviarWebhook — caída y recuperación de un Proyecto", () => {
     },
   );
 
+  it.each([
+    ["error", "❌ Servidor sin conexión — "],
+    ["exito", "✅ Servidor recuperado — "],
+  ] as const)(
+    "el aviso de servidor con %s se titula «%s»",
+    async (resultado, titulo) => {
+      await enviarWebhook("https://hooks.slack.com/services/T/B/secret", {
+        ...caida,
+        evento: "servidor",
+        resultado,
+        output: "No responde",
+      });
+      expect(cuerpoEnviado().text).toContain(titulo);
+      expect(cuerpoEnviado().text).not.toContain("Rama:");
+    },
+  );
+
   it("la recuperación se titula «Proyecto recuperado»", async () => {
     await enviarWebhook("https://hooks.slack.com/services/T/B/secret", {
       ...caida,
