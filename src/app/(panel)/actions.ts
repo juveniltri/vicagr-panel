@@ -385,6 +385,32 @@ export async function probarServidorAction(id: string) {
   }
 }
 
+export async function reconectarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.reconectar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      paso: "conexion" as const,
+      error: "otro",
+      mensaje: parseTRPCError(err, "Error al reconectar"),
+    };
+  }
+}
+
+export async function prepararServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.preparar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      mensaje: parseTRPCError(err, "Error al preparar el servidor"),
+    };
+  }
+}
+
 export async function eliminarServidorAction(id: string) {
   try {
     const api = await createServerCaller();

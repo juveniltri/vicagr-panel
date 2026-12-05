@@ -25,14 +25,21 @@ export default async function DashboardPage() {
   if (!session) redirect("/login");
 
   const api = await createServerCaller();
-  const [clientes, actividad, salud, [ultimaVersion], resumenBackups] =
-    await Promise.all([
-      api.proyectos.listar(),
-      api.proyectos.actividad(),
-      comprobarSalud(),
-      leerChangelog(),
-      api.backups.resumen(),
-    ]);
+  const [
+    clientes,
+    actividad,
+    salud,
+    [ultimaVersion],
+    resumenBackups,
+    servidores,
+  ] = await Promise.all([
+    api.proyectos.listar(),
+    api.proyectos.actividad(),
+    comprobarSalud(),
+    leerChangelog(),
+    api.backups.resumen(),
+    api.servidores.listar(),
+  ]);
   const proyectos = clientes.flatMap((c) =>
     c.proyectos.map((p) => ({ ...p, clienteNombre: c.nombre })),
   );
@@ -90,6 +97,7 @@ export default async function DashboardPage() {
               habilitado: resumenBackups.habilitado,
               ultimaCorrecta: resumenBackups.ultimaCorrecta,
             }}
+            servidores={servidores}
           />
           <MetricasSistema />
         </div>

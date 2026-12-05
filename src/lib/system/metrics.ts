@@ -1,38 +1,44 @@
 import { readFileSync, statfsSync, existsSync } from "fs";
 import { cpus, loadavg } from "os";
+import { z } from "zod";
 
-export type MetricasSistema = {
-  cpu: number;
-  ram: { usado: number; total: number; unidad: "GB" };
-  disco: { usado: number; total: number; unidad: "GB" };
-};
+const usoSchema = z.object({
+  usado: z.number(),
+  total: z.number(),
+  unidad: z.literal("GB"),
+});
 
-type CpuSnapshot = { total: number; ocioso: number };
-let _prevCpu: CpuSnapshot | null = null;
+// Also what a Servidor's last reading stores as JSON.
+export const metricasSistemaSchema = z.object({
+  cpu: z.number(),
+  ram: usoSchema,
+  disco: usoSchema,
+});
+
+export type MetricasSistema = z.infer<typeof metricasSistemaSchema>;
+
+export type LecturaCpu = { total: number; ocioso: number };
+
+let _prevCpu: LecturaCpu | null = null;
 
 export function _resetCpuCache(): void {
   _prevCpu = null;
 }
 
-function parsearCpu(): number {
-  const linea = readFileSync("/host/proc/stat", "utf8").split("\n")[0];
-  const campos = linea
+// First line of /proc/stat: "cpu  user nice system idle iowait irq softirq steal …"
+export function lecturaCpu(linea: string): LecturaCpu {
+  const [user, nice, system, idle, iowait, irq, softirq, steal] = linea
     .replace(/^cpu\s+/, "")
     .split(/\s+/)
     .map(Number);
-  const [user, nice, system, idle, iowait, irq, softirq, steal] = campos;
   const ocioso = idle + iowait;
   const total = user + nice + system + idle + iowait + irq + softirq + steal;
+  return { total, ocioso };
+}
 
-  if (_prevCpu === null) {
-    _prevCpu = { total, ocioso };
-    return Math.min(100, (loadavg()[0] / cpus().length) * 100);
-  }
-
-  const deltaTotal = total - _prevCpu.total;
-  const deltaOcioso = ocioso - _prevCpu.ocioso;
-  _prevCpu = { total, ocioso };
-
+export function porcentajeCpu(antes: LecturaCpu, ahora: LecturaCpu): number {
+  const deltaTotal = ahora.total - antes.total;
+  const deltaOcioso = ahora.ocioso - antes.ocioso;
   if (deltaTotal === 0) return 0;
   return Math.min(
     100,
@@ -40,8 +46,18 @@ function parsearCpu(): number {
   );
 }
 
-function parsearRam(): MetricasSistema["ram"] {
-  const contenido = readFileSync("/host/proc/meminfo", "utf8");
+function parsearCpu(): number {
+  const actual = lecturaCpu(
+    readFileSync("/host/proc/stat", "utf8").split("\n")[0],
+  );
+  const previa = _prevCpu;
+  _prevCpu = actual;
+  if (previa === null)
+    return Math.min(100, (loadavg()[0] / cpus().length) * 100);
+  return porcentajeCpu(previa, actual);
+}
+
+export function ramDesdeMeminfo(contenido: string): MetricasSistema["ram"] {
   const extraer = (clave: string): number => {
     const m = contenido.match(new RegExp(`^${clave}:\\s+(\\d+)`, "m"));
     return m ? parseInt(m[1], 10) : 0;
@@ -80,7 +96,7 @@ export function obtenerMetricas(): MetricasSistema {
   try {
     return {
       cpu: parseFloat(parsearCpu().toFixed(1)),
-      ram: parsearRam(),
+      ram: ramDesdeMeminfo(readFileSync("/host/proc/meminfo", "utf8")),
       disco: parsearDisco(),
     };
   } catch {
