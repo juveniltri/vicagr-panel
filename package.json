@@ -91,7 +91,7 @@
     },
     "effect": "^3.22.6",
     "deepmerge-ts": "^8.0.2",
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.5.1"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
