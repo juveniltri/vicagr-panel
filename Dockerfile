@@ -1,5 +1,5 @@
 # ── Stage 1: build ────────────────────────────────────────────────────────────
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.24 AS builder
 WORKDIR /app
 
 RUN apk add --no-cache libc6-compat
@@ -20,7 +20,10 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
-FROM node:22-alpine AS runner
+# NOTE: Alpine fijo porque la 3.25 ya no trae postgresql16-client. Un pg_dump 17+
+# escribe `SET transaction_timeout`, que el Postgres 16 del Panel rechaza al restaurar:
+# cambiar de Alpine va junto con subir el Postgres del Panel.
+FROM node:22-alpine3.24 AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
