@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as esperar } from "node:timers/promises";
 import { ejecutar, ErrorProceso, type Proceso } from "@/lib/backups/procesos";
+import { descifrar } from "@/lib/crypto";
 import { logger } from "@/lib/logger";
 import type { Ejecutor } from "@/lib/servidores/probar";
 import {
@@ -94,9 +95,9 @@ export async function cerrarConexion(id: string): Promise<void> {
   ).catch(() => {});
 }
 
-export const ejecutarConResultado: Ejecutor = async (p: Proceso) => {
+export const ejecutarConResultado: Ejecutor = async (p, entrada) => {
   try {
-    const stdout = await ejecutar(p.comando, p.args, { env: p.env });
+    const stdout = await ejecutar(p.comando, p.args, { env: p.env, entrada });
     return { codigo: 0, stdout, stderr: "" };
   } catch (err) {
     if (err instanceof ErrorProceso)
@@ -107,6 +108,38 @@ export const ejecutarConResultado: Ejecutor = async (p: Proceso) => {
 
 export function remotoDe(config: string, id: string) {
   return (p: Proceso) => procesoRemoto(config, id, p);
+}
+
+export type FilaServidor = DatosConexion & {
+  id: string;
+  hostKeyTipo: string;
+  hostKeyClave: string;
+  credencial: {
+    clavePublica: string;
+    clavePrivadaCifrada: string;
+    iv: string;
+    authTag: string;
+  };
+};
+
+// Turns a Servidor row (with its Credencial) into a way to run commands there.
+export async function conectarServidor(
+  s: FilaServidor,
+): Promise<(p: Proceso) => Proceso> {
+  const config = await prepararSsh({
+    id: s.id,
+    host: s.host,
+    puerto: s.puerto,
+    usuario: s.usuario,
+    hostKey: { tipo: s.hostKeyTipo, clave: s.hostKeyClave },
+    clavePublica: s.credencial.clavePublica,
+    clavePrivada: descifrar(
+      s.credencial.clavePrivadaCifrada,
+      s.credencial.iv,
+      s.credencial.authTag,
+    ),
+  });
+  return remotoDe(config, s.id);
 }
 
 export async function escanearHostKeys(

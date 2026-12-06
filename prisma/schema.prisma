@@ -72,6 +72,11 @@ model Servidor {
   ultimoContactoEn DateTime?
   ultimoError      String?
   dockerVersion    String?
+  // Last reading from the vigilancia: { cpu, ram, disco }, as MetricasSistema.
+  metricas         Json?
+  contenedores     Int?
+  // When «Preparar servidor» last left its Traefik running.
+  preparadoEn      DateTime?
   creadoEn         DateTime   @default(now())
   actualizadoEn    DateTime   @updatedAt
 }

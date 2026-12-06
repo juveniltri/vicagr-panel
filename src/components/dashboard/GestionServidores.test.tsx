@@ -12,6 +12,8 @@ vi.mock("@/app/(panel)/actions", () => ({
   editarServidorAction: vi.fn(),
   aceptarHostKeyServidorAction: vi.fn(),
   probarServidorAction: vi.fn(),
+  reconectarServidorAction: vi.fn(),
+  prepararServidorAction: vi.fn(),
   eliminarServidorAction: vi.fn(),
 }));
 
@@ -21,7 +23,9 @@ import {
   editarServidorAction,
   eliminarServidorAction,
   escanearServidorAction,
+  prepararServidorAction,
   probarServidorAction,
+  reconectarServidorAction,
 } from "@/app/(panel)/actions";
 
 const HUELLA = "SHA256:81lBO7eE+aWahzZLbgs3azhnFWagZCrdNcydGniVv3I";
@@ -40,6 +44,9 @@ const servidor: ServidorFila = {
   ultimoContactoEn: null,
   ultimoError: null,
   dockerVersion: null,
+  metricas: null,
+  contenedores: null,
+  preparadoEn: null,
 };
 const credenciales = [{ id: "c1", nombre: "Panel → VPS" }];
 
@@ -188,6 +195,109 @@ describe("GestionServidores — probar conexión", () => {
     expect(
       await screen.findByText("Servidor no encontrado"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("GestionServidores — estado y preparar", () => {
+  it("muestra CPU, RAM, disco, contenedores y cuándo se preparó", () => {
+    pintar([
+      {
+        ...servidor,
+        ultimoContactoEn: new Date(),
+        metricas: {
+          cpu: 12.6,
+          ram: { usado: 1, total: 4, unidad: "GB" },
+          disco: { usado: 11.2, total: 37.3, unidad: "GB" },
+        },
+        contenedores: 1,
+        preparadoEn: new Date(),
+      },
+    ]);
+    expect(
+      screen.getByText(
+        "CPU 13 % · RAM 1/4 GB · Disco 11.2/37.3 GB · 1 contenedor en marcha · Traefik preparado hace 0m",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("sin lecturas solo dice que está sin preparar", () => {
+    pintar([{ ...servidor, contenedores: 3 }]);
+    expect(
+      screen.getByText("3 contenedores en marcha · Sin preparar"),
+    ).toBeInTheDocument();
+  });
+
+  it("sin conexión ofrece reconectar, que cierra la conexión y prueba de nuevo", async () => {
+    vi.mocked(reconectarServidorAction).mockResolvedValue({
+      ok: true,
+      dockerVersion: "29.1.3",
+    });
+    pintar([{ ...servidor, ultimoError: "No responde" }]);
+
+    expect(
+      screen.queryByRole("button", { name: "Probar conexión" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconectar" }));
+    expect(
+      screen.getByRole("button", { name: "Reconectando…" }),
+    ).toBeDisabled();
+
+    expect(
+      await screen.findByText("Conectado · Docker 29.1.3"),
+    ).toBeInTheDocument();
+    expect(reconectarServidorAction).toHaveBeenCalledWith("s1");
+    expect(probarServidorAction).not.toHaveBeenCalled();
+  });
+
+  it("prepara el servidor y lo confirma", async () => {
+    let terminar: (r: { ok: true }) => void = () => {};
+    vi.mocked(prepararServidorAction).mockReturnValue(
+      new Promise((r) => (terminar = r)),
+    );
+    pintar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preparar servidor" }));
+    expect(screen.getByRole("button", { name: "Preparando…" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Probar conexión" }),
+    ).toBeDisabled();
+    terminar({ ok: true });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Servidor preparado",
+    );
+    expect(prepararServidorAction).toHaveBeenCalledWith("s1");
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("si no puede prepararlo muestra el motivo y el log de Traefik", async () => {
+    vi.mocked(prepararServidorAction).mockResolvedValue({
+      ok: false,
+      mensaje: "Traefik no arranca en el servidor",
+      log: "level=fatal msg=bad",
+    });
+    pintar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preparar servidor" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Traefik no arranca en el servidor",
+    );
+    expect(screen.getByText("level=fatal msg=bad")).toBeInTheDocument();
+  });
+
+  it("sin log solo muestra el motivo", async () => {
+    vi.mocked(prepararServidorAction).mockResolvedValue({
+      ok: false,
+      mensaje: "Este servidor lo gestiona otro Panel",
+    });
+    pintar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preparar servidor" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "lo gestiona otro Panel",
+    );
   });
 });
 

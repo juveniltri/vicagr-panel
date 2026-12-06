@@ -2,9 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 
-vi.mock("@/lib/crypto", () => ({
-  descifrar: vi.fn().mockReturnValue("clave-privada-plana"),
-}));
+vi.mock("@/env", () => ({ env: { ENCRYPTION_KEY: "ab".repeat(32) } }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -21,20 +19,34 @@ vi.mock("@/lib/prisma", () => ({
 
 vi.mock("@/lib/docker/ssh", () => ({
   escanearHostKeys: vi.fn(),
-  prepararSsh: vi.fn().mockResolvedValue("/tmp/vicagr-ssh/srv-s1.config"),
+  conectarServidor: vi.fn(),
   cerrarConexion: vi.fn().mockResolvedValue(undefined),
   ejecutarConResultado: vi.fn(),
-  remotoDe: vi.fn().mockReturnValue((p: unknown) => p),
 }));
 
 vi.mock("@/lib/servidores/probar", () => ({ probarConexion: vi.fn() }));
+vi.mock("@/lib/servidores/preparar", () => ({
+  prepararServidor: vi.fn(),
+  idPanel: (clave: string) => `id(${clave.slice(0, 4)})`,
+}));
+vi.mock("@/lib/docker/traefik", () => ({ imagenTraefikLocal: vi.fn() }));
+vi.mock("@/lib/proxy/operacion", () => ({
+  proxyParaServidor: vi.fn().mockResolvedValue({
+    config: { logNivel: "ERROR" },
+    opciones: { acmeStorage: "/letsencrypt/acme.json", tokenCloudflare: false },
+    tokenCloudflare: null,
+  }),
+}));
 
 import { prisma } from "@/lib/prisma";
 import {
   cerrarConexion,
+  conectarServidor,
+  ejecutarConResultado,
   escanearHostKeys,
-  prepararSsh,
 } from "@/lib/docker/ssh";
+import { imagenTraefikLocal } from "@/lib/docker/traefik";
+import { prepararServidor } from "@/lib/servidores/preparar";
 import { probarConexion } from "@/lib/servidores/probar";
 import { createCallerFactory } from "@/server/trpc";
 import { servidoresRouter } from "./servidores";
@@ -97,6 +109,35 @@ describe("servidores.listar", () => {
     expect(prisma.servidor.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ orderBy: { nombre: "asc" } }),
     );
+  });
+
+  it("da las métricas de la última lectura y null si no hay o no se entienden", async () => {
+    const metricas = {
+      cpu: 12.5,
+      ram: { usado: 1, total: 4, unidad: "GB" },
+      disco: { usado: 11.2, total: 37.3, unidad: "GB" },
+    };
+    vi.mocked(prisma.servidor.findMany).mockResolvedValue([
+      { ...servidorBase, metricas, credencial: { nombre: "a" } },
+      {
+        ...servidorBase,
+        id: "s2",
+        metricas: null,
+        credencial: { nombre: "a" },
+      },
+      {
+        ...servidorBase,
+        id: "s3",
+        metricas: { cpu: "mucho" },
+        credencial: { nombre: "a" },
+      },
+    ] as never);
+
+    const [a, b, c] = await caller.listar();
+
+    expect(a.metricas).toEqual(metricas);
+    expect(b.metricas).toBeNull();
+    expect(c.metricas).toBeNull();
   });
 });
 
@@ -302,21 +343,25 @@ describe("servidores.aceptarHostKey", () => {
   });
 });
 
+const conClave = {
+  ...servidorBase,
+  credencial: {
+    clavePublica: "ssh-ed25519 AAAA panel",
+    clavePrivadaCifrada: "c",
+    iv: "i",
+    authTag: "t",
+  },
+};
+const remoto = (p: unknown) => p;
+
 describe("servidores.probar", () => {
   beforeEach(() => {
-    vi.mocked(prisma.servidor.findUnique).mockResolvedValue({
-      ...servidorBase,
-      credencial: {
-        clavePublica: "ssh-ed25519 AAAA panel",
-        clavePrivadaCifrada: "c",
-        iv: "i",
-        authTag: "t",
-      },
-    } as never);
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(conClave as never);
     vi.mocked(prisma.servidor.update).mockResolvedValue(servidorBase as never);
+    vi.mocked(conectarServidor).mockResolvedValue(remoto as never);
   });
 
-  it("prepara SSH con la clave descifrada y guarda el contacto y la versión de Docker", async () => {
+  it("conecta con el servidor y guarda el contacto y la versión de Docker", async () => {
     vi.mocked(probarConexion).mockResolvedValue({
       ok: true,
       dockerVersion: "29.1.3",
@@ -326,15 +371,12 @@ describe("servidores.probar", () => {
       ok: true,
       dockerVersion: "29.1.3",
     });
-    expect(prepararSsh).toHaveBeenCalledWith({
-      id: "s1",
-      host: "hetzner-1.ts.net",
-      puerto: 22,
-      usuario: "vicagr",
-      hostKey: { tipo: "ssh-ed25519", clave: ED25519 },
-      clavePublica: "ssh-ed25519 AAAA panel",
-      clavePrivada: "clave-privada-plana",
-    });
+    expect(conectarServidor).toHaveBeenCalledWith(conClave);
+    expect(probarConexion).toHaveBeenCalledWith(
+      conClave,
+      remoto,
+      ejecutarConResultado,
+    );
     expect(prisma.servidor.update).toHaveBeenCalledWith({
       where: { id: "s1" },
       data: {
@@ -343,6 +385,7 @@ describe("servidores.probar", () => {
         dockerVersion: "29.1.3",
       },
     });
+    expect(cerrarConexion).not.toHaveBeenCalled();
   });
 
   it("si falla guarda el motivo y lo devuelve", async () => {
@@ -363,7 +406,7 @@ describe("servidores.probar", () => {
   });
 
   it("si no puede ni preparar SSH lo devuelve como fallo de conexión", async () => {
-    vi.mocked(prepararSsh).mockRejectedValueOnce(
+    vi.mocked(conectarServidor).mockRejectedValueOnce(
       new Error("ssh-agent no arrancó"),
     );
 
@@ -382,6 +425,93 @@ describe("servidores.probar", () => {
     vi.mocked(prisma.servidor.findUnique).mockResolvedValue(null);
 
     await expect(caller.probar({ id: "nada" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+});
+
+describe("servidores.reconectar", () => {
+  it("cierra la conexión maestra antes de volver a probar", async () => {
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(conClave as never);
+    vi.mocked(conectarServidor).mockResolvedValue(remoto as never);
+    vi.mocked(probarConexion).mockResolvedValue({
+      ok: true,
+      dockerVersion: "29.1.3",
+    });
+
+    expect(await caller.reconectar({ id: "s1" })).toMatchObject({ ok: true });
+    expect(vi.mocked(cerrarConexion).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(conectarServidor).mock.invocationCallOrder[0],
+    );
+  });
+});
+
+describe("servidores.preparar", () => {
+  beforeEach(() => {
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(conClave as never);
+    vi.mocked(conectarServidor).mockResolvedValue(remoto as never);
+    vi.mocked(imagenTraefikLocal).mockResolvedValue("traefik:v3.7.15");
+  });
+
+  it("prepara con la imagen del Traefik del Panel y su Proxy, y guarda la fecha", async () => {
+    vi.mocked(prepararServidor).mockResolvedValue({ ok: true });
+
+    expect(await caller.preparar({ id: "s1" })).toEqual({ ok: true });
+    expect(prepararServidor).toHaveBeenCalledWith(
+      conClave,
+      remoto,
+      ejecutarConResultado,
+      {
+        panelId: "id(abab)",
+        imagenTraefik: "traefik:v3.7.15",
+        config: { logNivel: "ERROR" },
+        opciones: {
+          acmeStorage: "/letsencrypt/acme.json",
+          tokenCloudflare: false,
+        },
+        tokenCloudflare: null,
+      },
+    );
+    expect(prisma.servidor.update).toHaveBeenCalledWith({
+      where: { id: "s1" },
+      data: { preparadoEn: expect.any(Date) },
+    });
+  });
+
+  it("si falla devuelve el motivo y no guarda la fecha", async () => {
+    vi.mocked(prepararServidor).mockResolvedValue({
+      ok: false,
+      mensaje: "Este servidor lo gestiona otro Panel",
+    });
+
+    expect(await caller.preparar({ id: "s1" })).toMatchObject({ ok: false });
+    expect(prisma.servidor.update).not.toHaveBeenCalled();
+  });
+
+  it("sin el Traefik del Panel no sabe qué versión poner", async () => {
+    vi.mocked(imagenTraefikLocal).mockResolvedValue(null);
+
+    expect(await caller.preparar({ id: "s1" })).toEqual({
+      ok: false,
+      mensaje:
+        "No se encuentra el Traefik del Panel: el del servidor usa su misma versión.",
+    });
+    expect(prepararServidor).not.toHaveBeenCalled();
+  });
+
+  it("si no puede preparar SSH lo dice", async () => {
+    vi.mocked(conectarServidor).mockRejectedValueOnce(new Error("sin agente"));
+
+    expect(await caller.preparar({ id: "s1" })).toEqual({
+      ok: false,
+      mensaje: "No se pudo preparar SSH en el Panel: sin agente",
+    });
+  });
+
+  it("lanza NOT_FOUND si no existe", async () => {
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(null);
+
+    await expect(caller.preparar({ id: "nada" })).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
   });

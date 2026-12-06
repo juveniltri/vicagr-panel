@@ -8,6 +8,7 @@ vi.mock("@/lib/backups/restaurando", () => ({ estaRestaurando: vi.fn() }));
 vi.mock("@/lib/notificaciones", () => ({ enviarNotificacion: vi.fn() }));
 vi.mock("@/lib/system/metrics", () => ({ obtenerMetricas: vi.fn() }));
 vi.mock("@/lib/health", () => ({ comprobarSalud: vi.fn() }));
+vi.mock("@/lib/servidores/estado", () => ({ comprobarServidores: vi.fn() }));
 const { env } = vi.hoisted(() => ({
   env: { LATIDO_URL: undefined as string | undefined },
 }));
@@ -18,6 +19,7 @@ import { listarServicios } from "@/lib/docker/proyectos";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { prisma } from "@/lib/prisma";
 import { comprobarSalud } from "@/lib/health";
+import { comprobarServidores } from "@/lib/servidores/estado";
 import { obtenerMetricas } from "@/lib/system/metrics";
 import {
   comprobarDisco,
@@ -36,7 +38,7 @@ describe("iniciarVigilancia", () => {
     vi.useRealTimers();
   });
 
-  it("cada minuto comprueba Proyectos y disco, y una segunda llamada no duplica el temporizador", async () => {
+  it("cada minuto comprueba Proyectos, disco y servidores, y una segunda llamada no duplica el temporizador", async () => {
     vi.useFakeTimers();
     vi.mocked(prisma.proyecto.findMany).mockResolvedValue([]);
     vi.mocked(obtenerMetricas).mockReturnValue({
@@ -49,6 +51,7 @@ describe("iniciarVigilancia", () => {
 
     expect(prisma.proyecto.findMany).toHaveBeenCalledOnce();
     expect(obtenerMetricas).toHaveBeenCalledOnce();
+    expect(comprobarServidores).toHaveBeenCalledOnce();
   });
 });
 

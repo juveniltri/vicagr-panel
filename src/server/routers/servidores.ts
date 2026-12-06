@@ -1,15 +1,22 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { descifrar } from "@/lib/crypto";
+import { env } from "@/env";
 import {
   cerrarConexion,
+  conectarServidor,
   ejecutarConResultado,
   escanearHostKeys,
-  prepararSsh,
-  remotoDe,
 } from "@/lib/docker/ssh";
+import { imagenTraefikLocal } from "@/lib/docker/traefik";
 import { prisma } from "@/lib/prisma";
+import { proxyParaServidor } from "@/lib/proxy/operacion";
+import {
+  idPanel,
+  prepararServidor,
+  type ResultadoPreparar,
+} from "@/lib/servidores/preparar";
 import { probarConexion, type ResultadoPrueba } from "@/lib/servidores/probar";
+import { metricasSistemaSchema } from "@/lib/system/metrics";
 import {
   datosConexionSchema,
   huellaSha256,
@@ -60,14 +67,54 @@ function nombreRepetido(err: unknown): never {
   throw err;
 }
 
+async function servidorConClave(id: string) {
+  const s = await prisma.servidor.findUnique({
+    where: { id },
+    include: { credencial: true },
+  });
+  if (!s)
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "Servidor no encontrado",
+    });
+  return s;
+}
+
+const sinSsh = (err: unknown) =>
+  `No se pudo preparar SSH en el Panel: ${(err as Error).message}`;
+
+async function probar(id: string): Promise<ResultadoPrueba> {
+  const s = await servidorConClave(id);
+  let remoto;
+  try {
+    remoto = await conectarServidor(s);
+  } catch (err) {
+    return { ok: false, paso: "conexion", error: "otro", mensaje: sinSsh(err) };
+  }
+  const resultado = await probarConexion(s, remoto, ejecutarConResultado);
+  await prisma.servidor.update({
+    where: { id: s.id },
+    data: resultado.ok
+      ? {
+          ultimoContactoEn: new Date(),
+          ultimoError: null,
+          dockerVersion: resultado.dockerVersion,
+        }
+      : { ultimoError: resultado.mensaje },
+  });
+  return resultado;
+}
+
 export const servidoresRouter = router({
   listar: protectedProcedure.query(async () => {
     const servidores = await prisma.servidor.findMany({
       include: { credencial: { select: { nombre: true } } },
       orderBy: { nombre: "asc" },
     });
-    return servidores.map(({ hostKeyClave, credencial, ...s }) => ({
+    return servidores.map(({ hostKeyClave, credencial, metricas, ...s }) => ({
       ...s,
+      // Written by the vigilancia; anything else reads as no reading yet.
+      metricas: metricasSistemaSchema.safeParse(metricas).data ?? null,
       huella: huellaSha256(hostKeyClave),
       credencialNombre: credencial.nombre,
     }));
@@ -155,54 +202,47 @@ export const servidoresRouter = router({
 
   probar: protectedProcedure
     .input(idInput)
-    .mutation(async ({ input }): Promise<ResultadoPrueba> => {
-      const s = await prisma.servidor.findUnique({
-        where: { id: input.id },
-        include: { credencial: true },
-      });
-      if (!s)
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Servidor no encontrado",
-        });
-      let config: string;
-      try {
-        config = await prepararSsh({
-          id: s.id,
-          host: s.host,
-          puerto: s.puerto,
-          usuario: s.usuario,
-          hostKey: { tipo: s.hostKeyTipo, clave: s.hostKeyClave },
-          clavePublica: s.credencial.clavePublica,
-          clavePrivada: descifrar(
-            s.credencial.clavePrivadaCifrada,
-            s.credencial.iv,
-            s.credencial.authTag,
-          ),
-        });
-      } catch (err) {
+    .mutation(({ input }) => probar(input.id)),
+
+  // A master connection left half-dead (VPS rebooted, Tailscale back) keeps
+  // failing until it is closed.
+  reconectar: protectedProcedure.input(idInput).mutation(async ({ input }) => {
+    await cerrarConexion(input.id);
+    return probar(input.id);
+  }),
+
+  preparar: protectedProcedure
+    .input(idInput)
+    .mutation(async ({ input }): Promise<ResultadoPreparar> => {
+      const s = await servidorConClave(input.id);
+      const imagenTraefik = await imagenTraefikLocal();
+      if (!imagenTraefik)
         return {
           ok: false,
-          paso: "conexion",
-          error: "otro",
-          mensaje: `No se pudo preparar SSH en el Panel: ${(err as Error).message}`,
+          mensaje:
+            "No se encuentra el Traefik del Panel: el del servidor usa su misma versión.",
         };
+      let remoto;
+      try {
+        remoto = await conectarServidor(s);
+      } catch (err) {
+        return { ok: false, mensaje: sinSsh(err) };
       }
-      const resultado = await probarConexion(
+      const resultado = await prepararServidor(
         s,
-        remotoDe(config, s.id),
+        remoto,
         ejecutarConResultado,
+        {
+          panelId: idPanel(env.ENCRYPTION_KEY),
+          imagenTraefik,
+          ...(await proxyParaServidor()),
+        },
       );
-      await prisma.servidor.update({
-        where: { id: s.id },
-        data: resultado.ok
-          ? {
-              ultimoContactoEn: new Date(),
-              ultimoError: null,
-              dockerVersion: resultado.dockerVersion,
-            }
-          : { ultimoError: resultado.mensaje },
-      });
+      if (resultado.ok)
+        await prisma.servidor.update({
+          where: { id: s.id },
+          data: { preparadoEn: new Date() },
+        });
       return resultado;
     }),
 
