@@ -7,7 +7,9 @@ import {
   huellaSha256,
   lineaKnownHosts,
   parsearKeyscan,
+  procesoReenvioDocker,
   procesoRemoto,
+  socketDocker,
 } from "./ssh";
 
 const ED25519 =
@@ -94,6 +96,11 @@ describe("configSsh", () => {
     expect(config).toContain("ControlMaster auto");
     expect(config).toContain("ControlPath /tmp/vicagr-ssh/srv-clx1.ctl");
     expect(config).toMatch(/ControlPersist \d+/);
+  });
+
+  // A socket left by a dead master connection would block the new forward.
+  it("sustituye el socket local de un reenvío anterior", () => {
+    expect(config).toContain("StreamLocalBindUnlink yes");
   });
 
   it("apunta al host, puerto y usuario del servidor", () => {
@@ -184,6 +191,33 @@ describe("procesoRemoto", () => {
         env: { DOCKER_BUILDKIT: "1" },
       }).args.at(-1),
     ).toBe(`'env' 'DOCKER_BUILDKIT=1' 'docker' 'compose' 'up'`);
+  });
+});
+
+describe("procesoReenvioDocker", () => {
+  it("reenvía el socket Docker del servidor a uno local por la conexión maestra", () => {
+    expect(
+      procesoReenvioDocker(
+        "/tmp/vicagr-ssh/srv-clx1.config",
+        "clx1",
+        "/tmp/vicagr-ssh",
+      ),
+    ).toEqual({
+      comando: "ssh",
+      args: [
+        "-F",
+        "/tmp/vicagr-ssh/srv-clx1.config",
+        "-O",
+        "forward",
+        "-L",
+        "/tmp/vicagr-ssh/srv-clx1.docker.sock:/var/run/docker.sock",
+        "srv-clx1",
+      ],
+    });
+  });
+
+  it("da a cada servidor su propio socket", () => {
+    expect(socketDocker("clx2", "/d")).toBe("/d/srv-clx2.docker.sock");
   });
 });
 

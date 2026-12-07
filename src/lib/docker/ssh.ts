@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import Docker from "dockerode";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import path from "node:path";
 import { setTimeout as esperar } from "node:timers/promises";
 import { ejecutar, ErrorProceso, type Proceso } from "@/lib/backups/procesos";
 import { descifrar } from "@/lib/crypto";
+import type { Destino } from "@/lib/destino";
 import { logger } from "@/lib/logger";
 import type { Ejecutor } from "@/lib/servidores/probar";
 import {
@@ -13,7 +15,9 @@ import {
   configSsh,
   lineaKnownHosts,
   parsearKeyscan,
+  procesoReenvioDocker,
   procesoRemoto,
+  socketDocker,
   type DatosConexion,
   type HostKey,
 } from "@/lib/servidores/ssh";
@@ -122,11 +126,8 @@ export type FilaServidor = DatosConexion & {
   };
 };
 
-// Turns a Servidor row (with its Credencial) into a way to run commands there.
-export async function conectarServidor(
-  s: FilaServidor,
-): Promise<(p: Proceso) => Proceso> {
-  const config = await prepararSsh({
+function configDeFila(s: FilaServidor): Promise<string> {
+  return prepararSsh({
     id: s.id,
     host: s.host,
     puerto: s.puerto,
@@ -139,7 +140,36 @@ export async function conectarServidor(
       s.credencial.authTag,
     ),
   });
-  return remotoDe(config, s.id);
+}
+
+// Turns a Servidor row (with its Credencial) into a way to run commands there.
+export async function conectarServidor(
+  s: FilaServidor,
+): Promise<(p: Proceso) => Proceso> {
+  return remotoDe(await configDeFila(s), s.id);
+}
+
+// -O forward needs the master connection running; ControlMaster auto opens it
+// with the first command. Asking again for a forward the master already has is
+// a no-op, so every caller can make sure of it.
+async function abrirReenvioDocker(config: string, id: string): Promise<string> {
+  await ejecutar("ssh", ["-F", config, aliasServidor(id), "true"], {});
+  const reenvio = procesoReenvioDocker(config, id, DIR_SSH);
+  await ejecutar(reenvio.comando, reenvio.args, {});
+  return socketDocker(id, DIR_SSH);
+}
+
+export async function destinoDeServidor(
+  s: FilaServidor & { nombre: string },
+): Promise<Destino> {
+  const config = await configDeFila(s);
+  const socketPath = await abrirReenvioDocker(config, s.id);
+  return {
+    servidorId: s.id,
+    nombre: s.nombre,
+    docker: new Docker({ socketPath }),
+    proceso: remotoDe(config, s.id),
+  };
 }
 
 export async function escanearHostKeys(
