@@ -77,3 +77,8 @@ synth-entry.ts
 
 # npm run guia: generated .env and SSH keys
 scripts/guia/.tmp/
+
+# Herramientas locales: worktrees de agentes, caché de skills y el AGENTS.md que reescribe next dev
+.claude/worktrees/
+.atl/
+AGENTS.md
