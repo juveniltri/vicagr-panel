@@ -80,13 +80,17 @@ export default async function DashboardPage() {
         proyectos={actividad.atencion}
         rutasSinServicio={actividad.rutasSinServicio}
         avisoBackups={avisoBackups(resumenBackups, new Date())}
+        conServidores={servidores.length > 0}
       />
 
       <StatsBar proyectos={proyectos} clientes={clientes.length} />
 
       <div className="flex flex-wrap items-start gap-5">
         <div className="flex-[2_1_560px] min-w-0">
-          <DeploysRecientes deploys={actividad.recientes} />
+          <DeploysRecientes
+            deploys={actividad.recientes}
+            conServidores={servidores.length > 0}
+          />
         </div>
         <div className="flex-[1_1_300px] min-w-0 flex flex-col gap-5">
           <EstadoVps

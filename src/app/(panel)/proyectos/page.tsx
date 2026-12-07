@@ -43,7 +43,11 @@ export default async function ProyectosPage() {
           </p>
         </div>
       ) : (
-        <ProyectosExplorer clientes={clientes} servidores={servidores} />
+        <ProyectosExplorer
+          clientes={clientes}
+          servidores={servidores}
+          conServidores={todosServidores.length > 0}
+        />
       )}
     </div>
   );

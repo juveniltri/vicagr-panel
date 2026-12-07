@@ -24,12 +24,19 @@ function proyecto(
   id: string,
   nombre: string,
   estado: "running" | "stopped" | "error" | "deploying",
-  extra: { dominio?: string | null; repositorioUrl?: string | null } = {},
+  extra: {
+    dominio?: string | null;
+    repositorioUrl?: string | null;
+    servidor?: string;
+  } = {},
 ) {
   return {
     id,
     nombre,
     estado,
+    servidor: extra.servidor
+      ? { nombre: extra.servidor, sinConexion: false }
+      : null,
     dominio: extra.dominio ?? null,
     repositorioUrl: extra.repositorioUrl ?? null,
   } as ClienteConProyectos["proyectos"][number];
@@ -44,6 +51,7 @@ const clientes = [
       proyecto("p1", "crm", "deploying", { dominio: "crm.microcapilar.es" }),
       proyecto("p2", "dp", "running", {
         repositorioUrl: "https://github.com/microcapilar/dp",
+        servidor: "vps-prod",
       }),
     ],
   },
@@ -111,6 +119,30 @@ describe("ProyectosExplorer", () => {
     await userEvent.clear(buscador);
     await userEvent.type(buscador, "ACME");
     expect(screen.getByText("web")).toBeInTheDocument();
+  });
+
+  it("filtra por servidor cuando hay servidores dados de alta", async () => {
+    render(<ProyectosExplorer clientes={clientes} conServidores />);
+    const selector = screen.getByRole("combobox", { name: "Servidor" });
+
+    await userEvent.selectOptions(selector, "vps-prod");
+    expect(screen.getByText("dp")).toBeInTheDocument();
+    expect(screen.queryByText("crm")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "acme" })).toBeNull();
+
+    await userEvent.selectOptions(selector, "local");
+    expect(screen.getByText("crm")).toBeInTheDocument();
+    expect(screen.getByText("web")).toBeInTheDocument();
+    expect(screen.queryByText("dp")).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(selector, "Todos los servidores");
+    expect(screen.getByText("dp")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "vacio" })).toBeInTheDocument();
+  });
+
+  it("sin servidores no ofrece el filtro", () => {
+    render(<ProyectosExplorer clientes={clientes} />);
+    expect(screen.queryByRole("combobox", { name: "Servidor" })).toBeNull();
   });
 
   it("explica cuando ningún proyecto coincide", async () => {

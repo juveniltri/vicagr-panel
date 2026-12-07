@@ -19,6 +19,7 @@ const enError: ProyectoAtencion = {
   id: "p9",
   nombre: "api",
   cliente: "acme",
+  servidor: { nombre: "vps-prod", sinConexion: true },
   estado: "error",
   deployId: "d9",
   sha: "7b02d4e9ff",
@@ -33,6 +34,7 @@ const desplegando: ProyectoAtencion = {
   id: "p1",
   nombre: "crm",
   cliente: "microcapilar",
+  servidor: null,
   estado: "deploying",
   deployId: "d1",
   sha: null,
@@ -46,6 +48,19 @@ const desplegando: ProyectoAtencion = {
 beforeEach(() => vi.clearAllMocks());
 
 describe("AtencionPanel", () => {
+  it("con servidores dados de alta dice en cuál está cada Proyecto", () => {
+    render(<AtencionPanel proyectos={[enError, desplegando]} conServidores />);
+    expect(
+      screen.getByTitle("El servidor vps-prod no responde"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("local")).toBeInTheDocument();
+  });
+
+  it("sin servidores no muestra dónde está cada Proyecto", () => {
+    render(<AtencionPanel proyectos={[enError]} />);
+    expect(screen.queryByText("vps-prod")).not.toBeInTheDocument();
+  });
+
   it("indica que todo está en orden si no hay proyectos en atención", () => {
     render(<AtencionPanel proyectos={[]} />);
     expect(screen.getByText(/todo en orden/i)).toBeInTheDocument();

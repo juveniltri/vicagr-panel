@@ -367,10 +367,11 @@ describe("configuracion — deploys", () => {
     return createCaller(await createContext()).configuracion;
   }
 
-  it("obtenerDeploys devuelve 30 minutos si no hay nada guardado", async () => {
+  it("obtenerDeploys devuelve 30 minutos de timeout y sondeo cada 2 si no hay nada guardado", async () => {
     mockDeployFindUnique.mockResolvedValue(null);
     expect(await (await caller()).obtenerDeploys()).toEqual({
       timeoutMinutos: 30,
+      sondeoMinutos: 2,
     });
   });
 
@@ -378,31 +379,53 @@ describe("configuracion — deploys", () => {
     mockDeployFindUnique.mockResolvedValue({
       id: "default",
       timeoutMinutos: 90,
+      sondeoMinutos: 0,
     });
     expect(await (await caller()).obtenerDeploys()).toEqual({
       timeoutMinutos: 90,
+      sondeoMinutos: 0,
     });
   });
 
-  it("guardarDeploys guarda el timeout", async () => {
-    await (await caller()).guardarDeploys({ timeoutMinutos: 45 });
+  it("guardarDeploys guarda el timeout y el sondeo", async () => {
+    await (
+      await caller()
+    ).guardarDeploys({
+      timeoutMinutos: 45,
+      sondeoMinutos: 5,
+    });
     expect(mockDeployUpsert).toHaveBeenCalledWith({
       where: { id: "default" },
-      create: { id: "default", timeoutMinutos: 45 },
-      update: { timeoutMinutos: 45 },
+      create: { id: "default", timeoutMinutos: 45, sondeoMinutos: 5 },
+      update: { timeoutMinutos: 45, sondeoMinutos: 5 },
     });
   });
 
-  it("guardarDeploys acepta 0 para desactivar el timeout", async () => {
-    await (await caller()).guardarDeploys({ timeoutMinutos: 0 });
+  it("guardarDeploys acepta 0 para desactivar el timeout y el sondeo", async () => {
+    await (
+      await caller()
+    ).guardarDeploys({
+      timeoutMinutos: 0,
+      sondeoMinutos: 0,
+    });
     expect(mockDeployUpsert).toHaveBeenCalled();
   });
 
   it.each([1, 4, 181, 12.5, -5])(
-    "guardarDeploys rechaza %s minutos",
+    "guardarDeploys rechaza %s minutos de timeout",
     async (timeoutMinutos) => {
       await expect(
-        (await caller()).guardarDeploys({ timeoutMinutos }),
+        (await caller()).guardarDeploys({ timeoutMinutos, sondeoMinutos: 2 }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(mockDeployUpsert).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([61, 1.5, -1])(
+    "guardarDeploys rechaza un sondeo cada %s minutos",
+    async (sondeoMinutos) => {
+      await expect(
+        (await caller()).guardarDeploys({ timeoutMinutos: 30, sondeoMinutos }),
       ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       expect(mockDeployUpsert).not.toHaveBeenCalled();
     },

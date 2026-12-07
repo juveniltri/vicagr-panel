@@ -54,6 +54,69 @@ export function comandoSshGit(keyFilePath: string): string {
   return `ssh -i ${keyFilePath} -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${env.REPOS_DIR}/.git-known_hosts`;
 }
 
+// The key goes to a file only for the call that needs it. The deploy and the
+// sondeo use one each: either would delete the other's when it finishes.
+async function prepararGit<U extends string | null | undefined>(params: {
+  clienteSlug: string;
+  proyectoNombre: string;
+  repoUrl: U;
+  credencial?: { clavePrivada: string };
+  uso: "deploy" | "sondeo";
+}): Promise<{
+  gitEnv: NodeJS.ProcessEnv;
+  url: U;
+  limpiar: () => Promise<void>;
+}> {
+  const { clienteSlug, proyectoNombre, repoUrl, credencial, uso } = params;
+  // Never prompt for a username: without a key a private repo must fail, not wait.
+  const base = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  if (!credencial)
+    return { gitEnv: base, url: repoUrl, limpiar: async () => {} };
+
+  const panelLocal = `${env.REPOS_DIR}/${clienteSlug}/.panel`;
+  const keyFilePath = `${panelLocal}/${proyectoNombre}.${uso}_key`;
+  await mkdir(panelLocal, { recursive: true });
+  // SSH requires Unix line endings and a trailing newline — normalize before writing
+  const normalizedKey =
+    credencial.clavePrivada.replace(/\r\n/g, "\n").trimEnd() + "\n";
+  await writeFile(keyFilePath, normalizedKey, { mode: 0o600 });
+  return {
+    gitEnv: { ...base, GIT_SSH_COMMAND: comandoSshGit(keyFilePath) },
+    // SSH keys only work with SSH URLs — convert HTTPS GitHub URLs automatically
+    url: (repoUrl?.replace(
+      /^https:\/\/github\.com\/(.+?)(?:\.git)?$/,
+      "git@github.com:$1.git",
+    ) ?? repoUrl) as U,
+    limpiar: () => unlink(keyFilePath).catch(() => {}),
+  };
+}
+
+// The commit at the head of `rama`, or null when the branch does not exist.
+// Only asks: nothing is cloned or fetched.
+export async function shaDeRama(params: {
+  clienteSlug: string;
+  proyectoNombre: string;
+  repoUrl: string;
+  rama: string;
+  credencial?: { clavePrivada: string };
+}): Promise<string | null> {
+  const { gitEnv, url, limpiar } = await prepararGit({
+    ...params,
+    uso: "sondeo",
+  });
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["ls-remote", "--heads", "--", url, `refs/heads/${params.rama}`],
+      { env: gitEnv, timeout: 60_000 },
+    );
+    const sha = stdout.split("\t")[0].trim();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  } finally {
+    await limpiar();
+  }
+}
+
 export async function ensureRepo(
   repoUrl: string,
   repoDir: string,
@@ -795,33 +858,19 @@ export async function deployProyecto(params: {
   // The Panel's own clone: the same folder for a local Proyecto; for a
   // remote one, the copy it pushes from (the Servidor never reaches GitHub).
   const dirGit = `${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`;
-  const panelLocal = `${env.REPOS_DIR}/${clienteSlug}/.panel`;
-  const keyFilePath = `${panelLocal}/${proyectoNombre}.deploy_key`;
   const projectSlug = `${clienteSlug}-${proyectoNombre}`;
 
-  if (credencial) {
-    await mkdir(panelLocal, { recursive: true });
-    // SSH requires Unix line endings and a trailing newline — normalize before writing
-    const normalizedKey =
-      credencial.clavePrivada.replace(/\r\n/g, "\n").trimEnd() + "\n";
-    await writeFile(keyFilePath, normalizedKey, { mode: 0o600 });
-  }
-
-  const gitEnv: NodeJS.ProcessEnv = credencial
-    ? {
-        ...process.env,
-        GIT_SSH_COMMAND: comandoSshGit(keyFilePath),
-      }
-    : { ...process.env };
-
-  // SSH keys only work with SSH URLs — convert HTTPS GitHub URLs automatically
-  const effectiveRepoUrl =
-    credencial && repoUrl
-      ? repoUrl.replace(
-          /^https:\/\/github\.com\/(.+?)(?:\.git)?$/,
-          "git@github.com:$1.git",
-        )
-      : repoUrl;
+  const {
+    gitEnv,
+    url: effectiveRepoUrl,
+    limpiar,
+  } = await prepararGit({
+    clienteSlug,
+    proyectoNombre,
+    repoUrl,
+    credencial,
+    uso: "deploy",
+  });
 
   const opts = { env: gitEnv, signal };
   let capturedSha = "";
@@ -1106,9 +1155,7 @@ export async function deployProyecto(params: {
     onLog?.("✓ Deploy completado");
     return { output, sha: capturedSha };
   } finally {
-    if (credencial) {
-      await unlink(keyFilePath).catch(() => {});
-    }
+    await limpiar();
   }
 }
 
@@ -1134,6 +1181,7 @@ export async function borrarFicherosProyecto(
       `${generado}.Dockerfile`,
       `${generado}.Dockerfile.dockerignore`,
       `${generado}.deploy_key`,
+      `${generado}.sondeo_key`,
     ].map((ruta) => destino.ficheros.borrar(ruta).catch(() => {})),
   );
   // The clone the Panel pushes a remote Proyecto from: only code.

@@ -310,6 +310,7 @@ describe("proyectos.listar", () => {
     )?.proyectos;
     expect(Object.keys(proyectosInclude?.include ?? {})).toEqual([
       "rutas",
+      "servidor",
       "deploys",
     ]);
   });
@@ -911,6 +912,41 @@ describe("proyectos.editar", () => {
       .data as Record<string, unknown>;
     expect(updateData).not.toHaveProperty("servicios");
   });
+
+  it.each([
+    ["la misma rama y repositorio", {}, false],
+    ["otra rama", { rama: "develop" }, true],
+    [
+      "otro repositorio",
+      { repositorioUrl: "https://github.com/org/otro" },
+      true,
+    ],
+  ])(
+    "con %s el sondeo vuelve a empezar solo si cambian",
+    async (_, cambios, reinicia) => {
+      vi.mocked(prisma.proyecto.findUnique).mockResolvedValue(
+        mockProyecto as never,
+      );
+      vi.mocked(prisma.proyecto.update).mockResolvedValue({
+        ...mockProyecto,
+        cliente: mockClienteRow,
+      } as never);
+
+      const ctx = await createContext();
+      await createCaller(ctx).proyectos.editar({
+        id: "p1",
+        nombre: mockProyecto.nombre,
+        repositorioUrl: mockProyecto.repositorioUrl,
+        rama: mockProyecto.rama,
+        ...cambios,
+      });
+
+      const data = vi.mocked(prisma.proyecto.update).mock.calls[0][0]
+        .data as Record<string, unknown>;
+      if (reinicia) expect(data.shaSondeado).toBeNull();
+      else expect(data).not.toHaveProperty("shaSondeado");
+    },
+  );
 
   it("throws NOT_FOUND when proyecto does not exist", async () => {
     vi.mocked(prisma.proyecto.findUnique).mockResolvedValue(null);
@@ -1522,7 +1558,7 @@ describe("proyectos.toggleAutoDeploy", () => {
 
     expect(prisma.proyecto.update).toHaveBeenCalledWith({
       where: { id: "p1" },
-      data: { autoDeployHabilitado: true },
+      data: { autoDeployHabilitado: true, shaSondeado: null },
     });
     expect(result.autoDeployHabilitado).toBe(true);
   });
@@ -1544,7 +1580,7 @@ describe("proyectos.toggleAutoDeploy", () => {
 
     expect(prisma.proyecto.update).toHaveBeenCalledWith({
       where: { id: "p1" },
-      data: { autoDeployHabilitado: false },
+      data: { autoDeployHabilitado: false, shaSondeado: null },
     });
     expect(result.autoDeployHabilitado).toBe(false);
   });
@@ -1704,6 +1740,7 @@ describe("proyectos.obtener", () => {
     vi.mocked(prisma.servidor.findUnique).mockResolvedValueOnce({
       id: "srv-1",
       nombre: "vps-prod",
+      ultimoError: "Connection timed out",
     } as never);
 
     const ctx = await createContext();
@@ -1713,6 +1750,7 @@ describe("proyectos.obtener", () => {
     expect((await caller.obtener({ id: "p1" })).servidor).toEqual({
       id: "srv-1",
       nombre: "vps-prod",
+      sinConexion: true,
     });
   });
 
@@ -2921,7 +2959,11 @@ describe("proyectos.actividad", () => {
         resultado: "exito",
         origen: "webhook",
         iniciadoEn: new Date(),
-        proyecto: { nombre: "crm", cliente: { nombre: "microcapilar" } },
+        proyecto: {
+          nombre: "crm",
+          cliente: { nombre: "microcapilar" },
+          servidor: { nombre: "vps-prod", ultimoError: null },
+        },
       },
     ] as never);
 
@@ -2937,6 +2979,7 @@ describe("proyectos.actividad", () => {
         proyectoId: "p1",
         proyecto: "crm",
         cliente: "microcapilar",
+        servidor: { nombre: "vps-prod", sinConexion: false },
         rama: "main",
         sha: "e881352abcdef",
         resultado: "exito",

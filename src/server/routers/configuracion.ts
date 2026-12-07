@@ -32,6 +32,7 @@ const guardarInput = z.object({
 });
 
 export const TIMEOUT_DEPLOY_POR_DEFECTO = 30;
+export const SONDEO_POR_DEFECTO = 2;
 
 const timeoutMinutosSchema = z
   .number()
@@ -40,6 +41,12 @@ const timeoutMinutosSchema = z
     message: "El timeout debe ser 0 (sin límite) o entre 5 y 180 minutos",
   });
 
+const sondeoMinutosSchema = z
+  .number()
+  .int()
+  .min(0, "El sondeo debe ser 0 (desactivado) o entre 1 y 60 minutos")
+  .max(60, "El sondeo debe ser 0 (desactivado) o entre 1 y 60 minutos");
+
 export const configuracionRouter = router({
   obtenerDeploys: protectedProcedure.query(async () => {
     const config = await prisma.configuracionDeploy.findUnique({
@@ -47,11 +54,17 @@ export const configuracionRouter = router({
     });
     return {
       timeoutMinutos: config?.timeoutMinutos ?? TIMEOUT_DEPLOY_POR_DEFECTO,
+      sondeoMinutos: config?.sondeoMinutos ?? SONDEO_POR_DEFECTO,
     };
   }),
 
   guardarDeploys: protectedProcedure
-    .input(z.object({ timeoutMinutos: timeoutMinutosSchema }))
+    .input(
+      z.object({
+        timeoutMinutos: timeoutMinutosSchema,
+        sondeoMinutos: sondeoMinutosSchema,
+      }),
+    )
     .mutation(async ({ input }) => {
       await prisma.configuracionDeploy.upsert({
         where: { id: "default" },

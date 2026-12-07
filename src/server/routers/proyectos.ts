@@ -121,6 +121,12 @@ const dominioPrincipal = (p: { rutas?: { dominio: string }[] }) =>
 
 type ProyectoConCliente = Awaited<ReturnType<typeof findProyectoOrThrow>>;
 
+// Where each Proyecto runs, for the lists: null is the Panel's own machine.
+const servidorDelProyecto = { select: { nombre: true, ultimoError: true } };
+const servidorVista = (
+  s: { nombre: string; ultimoError: string | null } | null,
+) => (s ? { nombre: s.nombre, sinConexion: !!s.ultimoError } : null);
+
 // Docker only sees "<cliente>-<proyecto>". The Cliente "a-b" with the Proyecto
 // "c" and the Cliente "a" with the Proyecto "b-c" are one name there: start,
 // stop, logs and restores of one would act on the other's containers.
@@ -179,7 +185,7 @@ export async function lanzarDeploy(
   opts: {
     rama: string;
     sha?: string;
-    origen: "manual" | "webhook" | "rollback";
+    origen: "manual" | "webhook" | "rollback" | "sondeo";
   },
 ) {
   rechazarSiRestaurando(proyecto.id);
@@ -371,7 +377,7 @@ export const proyectosRouter = router({
     const servidor = proyecto.servidorId
       ? await prisma.servidor.findUnique({
           where: { id: proyecto.servidorId },
-          select: { id: true, nombre: true },
+          select: { id: true, nombre: true, ultimoError: true },
         })
       : null;
     return {
@@ -383,7 +389,10 @@ export const proyectosRouter = router({
       nombre: proyecto.nombre,
       clienteSlug: proyecto.cliente.slug,
       clienteNombre: proyecto.cliente.nombre,
-      servidor,
+      servidor: servidor && {
+        id: servidor.id,
+        ...servidorVista(servidor)!,
+      },
       estado: proyecto.estado,
       dominio,
       repositorioUrl: proyecto.repositorioUrl,
@@ -599,9 +608,15 @@ export const proyectosRouter = router({
           proyecto.id,
         );
 
+      // Another branch or repository: the sondeo starts over from its head
+      // instead of deploying it as if it were a push.
+      const otraRama =
+        (input.repositorioUrl ?? null) !== proyecto.repositorioUrl ||
+        input.rama !== proyecto.rama;
       const actualizado = await prisma.proyecto.update({
         where: { id: input.id },
         data: {
+          ...(otraRama ? { shaSondeado: null } : {}),
           nombre: input.nombre,
           repositorioUrl: input.repositorioUrl,
           rama: input.rama,
@@ -761,7 +776,11 @@ export const proyectosRouter = router({
       const proyecto = await findProyectoOrThrow(input.id);
       return prisma.proyecto.update({
         where: { id: input.id },
-        data: { autoDeployHabilitado: !proyecto.autoDeployHabilitado },
+        // Enabling it does not deploy the commits pushed while it was off.
+        data: {
+          autoDeployHabilitado: !proyecto.autoDeployHabilitado,
+          shaSondeado: null,
+        },
       });
     }),
 
@@ -887,7 +906,11 @@ export const proyectosRouter = router({
           origen: true,
           iniciadoEn: true,
           proyecto: {
-            select: { nombre: true, cliente: { select: { nombre: true } } },
+            select: {
+              nombre: true,
+              cliente: { select: { nombre: true } },
+              servidor: servidorDelProyecto,
+            },
           },
         },
       }),
@@ -899,6 +922,7 @@ export const proyectosRouter = router({
           nombre: true,
           estado: true,
           cliente: { select: { nombre: true } },
+          servidor: servidorDelProyecto,
           deploys: {
             orderBy: { iniciadoEn: "desc" },
             take: 1,
@@ -921,6 +945,7 @@ export const proyectosRouter = router({
         proyectoId: d.proyectoId,
         proyecto: d.proyecto.nombre,
         cliente: d.proyecto.cliente.nombre,
+        servidor: servidorVista(d.proyecto.servidor),
         rama: d.rama,
         sha: d.sha,
         resultado: d.resultado,
@@ -954,6 +979,7 @@ export const proyectosRouter = router({
             id: p.id,
             nombre: p.nombre,
             cliente: p.cliente.nombre,
+            servidor: servidorVista(p.servidor),
             estado: p.estado,
             deployId: ultimo?.id ?? null,
             sha: ultimo?.sha ?? null,
@@ -979,6 +1005,7 @@ export const proyectosRouter = router({
             orderBy: { nombre: "asc" },
             include: {
               rutas: { ...rutaPrincipal, select: { dominio: true } },
+              servidor: servidorDelProyecto,
               deploys: {
                 orderBy: { iniciadoEn: "desc" },
                 take: 1,
@@ -1037,6 +1064,7 @@ export const proyectosRouter = router({
               nombre: p.nombre,
               clienteSlug: cliente.slug,
               estado: p.estado,
+              servidor: servidorVista(p.servidor),
               dominio,
               repositorioUrl: p.repositorioUrl,
               rama: p.rama,
