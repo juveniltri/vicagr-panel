@@ -1039,8 +1039,10 @@ El Panel puede gestionar otros VPS además del suyo. Entra en ellos por SSH con 
 vive en su memoria y no abre ningún puerto en su máquina: toda conexión sale del Panel. Diseño
 completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
 
-> De momento el Panel conecta con los servidores, vigila su estado y levanta su Traefik. Desplegar
-> Proyectos en ellos llega en la siguiente versión.
+> El Panel conecta con los servidores, vigila su estado, levanta su Traefik y despliega en ellos
+> Proyectos de cualquier tipo, también desde repositorio: el Panel descarga el código de GitHub y
+> lo envía al servidor con `git push` por SSH, así que el servidor no necesita acceso a GitHub.
+> De momento un Proyecto remoto no tiene Volúmenes ni copias, y el servidor no se cambia tras crearlo.
 
 ### G1. Tailscale
 

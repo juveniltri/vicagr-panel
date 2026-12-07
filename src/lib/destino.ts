@@ -29,4 +29,7 @@ export type Destino = {
   // Where the Proyectos' repos and generated files live on that machine.
   reposDir: string;
   ficheros: FicherosDestino;
+  // Only on a Servidor: git reaches it over the same SSH connection, as
+  // GIT_SSH_COMMAND and the host of a "<host>:<ruta>" remote.
+  git?: { sshCommand: string; host: string };
 };

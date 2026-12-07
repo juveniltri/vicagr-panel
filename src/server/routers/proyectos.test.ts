@@ -3834,19 +3834,28 @@ describe("proyectos — Proyectos en un servidor remoto", () => {
       ["con repositorio", { repositorioUrl: "https://github.com/o/r" }],
       ["de tipo Dockerfile", { tipo: "dockerfile" as const }],
       ["de tipo Node.js", { tipo: "nodejs" as const }],
-    ])("aún no admite un Proyecto %s", async (_caso, extra) => {
-      await expect(
-        createCaller(await createContext()).proyectos.crear({
-          clienteId: "c1",
-          nombre: "web",
-          servidorId: "srv-1",
-          ...extra,
-        }),
-      ).rejects.toMatchObject({
-        code: "BAD_REQUEST",
-        message: expect.stringMatching(/servidor remoto/),
+    ])("admite un Proyecto %s", async (_caso, extra) => {
+      vi.mocked(prisma.servidor.findUnique).mockResolvedValue({
+        id: "srv-1",
+      } as never);
+      vi.mocked(prisma.proyecto.create).mockResolvedValue({
+        ...remoto,
+        clienteId: "c1",
+        cliente: { slug: "cliente-uno" },
+      } as never);
+
+      await createCaller(await createContext()).proyectos.crear({
+        clienteId: "c1",
+        nombre: "web",
+        servidorId: "srv-1",
+        ...extra,
       });
-      expect(prisma.proyecto.create).not.toHaveBeenCalled();
+
+      expect(prisma.proyecto.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ servidorId: "srv-1", ...extra }),
+        }),
+      );
     });
   });
 
@@ -3980,14 +3989,19 @@ describe("proyectos — Proyectos en un servidor remoto", () => {
     });
   });
 
-  it("al editarlo, no admite ponerle un repositorio", async () => {
-    await expect(
-      createCaller(await createContext()).proyectos.editar({
-        id: "p1",
-        nombre: "web-app",
-        repositorioUrl: "https://github.com/o/r",
+  it("al editarlo, admite ponerle un repositorio", async () => {
+    await createCaller(await createContext()).proyectos.editar({
+      id: "p1",
+      nombre: "web-app",
+      repositorioUrl: "https://github.com/o/r",
+    });
+
+    expect(prisma.proyecto.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          repositorioUrl: "https://github.com/o/r",
+        }),
       }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    expect(prisma.proyecto.update).not.toHaveBeenCalled();
+    );
   });
 });

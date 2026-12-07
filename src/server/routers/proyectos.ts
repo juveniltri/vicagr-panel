@@ -69,24 +69,6 @@ const proyectoInput = z.object({
   limiteCpus: z.number().min(0.1).max(256).optional(),
 });
 
-// TODO(multiservidor PR 2c): Proyectos with a repository on a Servidor.
-function rechazarSiNoCabeEnServidor(
-  servidorId: string | null | undefined,
-  datos: { repositorioUrl?: string; tipo?: string },
-) {
-  if (!servidorId) return;
-  if (
-    datos.repositorioUrl ||
-    datos.tipo === "dockerfile" ||
-    datos.tipo === "nodejs"
-  )
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message:
-        "En un servidor remoto, de momento, solo se despliegan Proyectos de compose pegado o de imagen, sin repositorio",
-    });
-}
-
 // Opens the SSH connection to the Proyecto's Servidor (or returns the local
 // Docker): an unreachable Servidor is the user's to fix, not a Panel bug.
 async function destinoDelProyecto(proyecto: {
@@ -541,7 +523,6 @@ export const proyectosRouter = router({
           message: "Cliente no encontrado",
         });
       await rechazarSiNombreColisiona(cliente.slug, input.nombre);
-      rechazarSiNoCabeEnServidor(input.servidorId, input);
       if (
         input.servidorId &&
         !(await prisma.servidor.findUnique({ where: { id: input.servidorId } }))
@@ -611,7 +592,6 @@ export const proyectosRouter = router({
           code: "CONFLICT",
           message: "No se puede renombrar un proyecto en ejecución",
         });
-      rechazarSiNoCabeEnServidor(proyecto.servidorId, input);
       if (input.nombre !== proyecto.nombre)
         await rechazarSiNombreColisiona(
           proyecto.cliente.slug,

@@ -152,6 +152,7 @@ function destinoRemoto() {
       env: p.env,
     }),
     reposDir: "/remoto/repos",
+    git: { sshCommand: "ssh -F cfg", host: "srv-1" },
     ficheros: {
       escribir: vi.fn(async (ruta, contenido, opciones) => {
         escritos.set(ruta, { contenido, modo: opciones?.modo });
@@ -743,14 +744,94 @@ describe("deployProyecto — composeContent (compose editor)", () => {
     );
   });
 
-  it("un Proyecto con repositorio aún no se despliega en un servidor remoto", async () => {
+  // The Servidor never reaches GitHub: the Panel fetches into its own clone
+  // and pushes the commit over its SSH connection.
+  it("en un servidor remoto clona en el Panel y envía el commit con git push", async () => {
     const { destino } = destinoRemoto();
-
-    await expect(deployProyecto({ ...baseParams, destino })).rejects.toThrow(
-      /repositorio.*servidor remoto/i,
+    mockExecFile.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        cb: (err: null, stdout: string, stderr: string) => void,
+      ) => cb(null, args.includes("rev-parse") ? "abc1234def\n" : "", ""),
     );
-    expect(mockExecFile).not.toHaveBeenCalled();
-    expect(mockSpawn).not.toHaveBeenCalled();
+
+    const { sha } = await deployProyecto({ ...baseParams, destino });
+
+    expect(sha).toBe("abc1234def");
+    const gitArgs = mockExecFile.mock.calls.map(([, a]) => a as string[]);
+    expect(gitArgs).toContainEqual(
+      expect.arrayContaining(["-C", "/var/vicagr/repos/acme/web-app", "fetch"]),
+    );
+    const llamadas = mockEjecutar.mock.calls.map(
+      ([c, a, o]) => [c, a, o] as [string, string[], { env?: object }],
+    );
+    const push = llamadas.find(([c, a]) => c === "git" && a.includes("push"));
+    expect(push?.[1]).toEqual([
+      "-C",
+      "/var/vicagr/repos/acme/web-app",
+      "push",
+      "--force",
+      "--quiet",
+      "srv-1:/remoto/repos/acme/web-app",
+      "abc1234def:refs/vicagr/deploy",
+    ]);
+    expect(push?.[2].env).toEqual({ GIT_SSH_COMMAND: "ssh -F cfg" });
+    const enServidor = llamadas
+      .filter(([c]) => c === "ssh")
+      .map(([, a]) => a.join(" "));
+    expect(enServidor.findIndex((s) => s.includes("git init"))).toBeLessThan(
+      llamadas.indexOf(push!),
+    );
+    expect(
+      enServidor.some(
+        (s) =>
+          s.includes("checkout") &&
+          s.endsWith("/remoto/repos/acme/web-app abc1234def"),
+      ),
+    ).toBe(true);
+    // Docker on the Servidor builds from its copy, never from the Panel's.
+    const compose = mockSpawn.mock.calls.find(([c]) => c === "ssh")?.[1];
+    expect(compose).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "/remoto/repos/acme/web-app/docker-compose.yml",
+      ]),
+    );
+  });
+
+  it("en un servidor remoto escribe el .env de un compose del repo en el servidor", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({
+      ...baseParams,
+      variables: [{ clave: "A", valor: "1" }],
+      destino,
+    });
+
+    expect(escritos.get("/remoto/repos/acme/web-app/.env")).toEqual({
+      contenido: "A=1",
+      modo: 0o600,
+    });
+    expect(mockWriteFile).not.toHaveBeenCalledWith(
+      expect.stringContaining(".env"),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("en un servidor remoto genera el compose de Node.js con el contexto del servidor", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({ ...baseParams, tipo: "nodejs", destino });
+
+    const compose = escritos.get(
+      "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+    )?.contenido;
+    expect(compose).toContain(`context: "/remoto/repos/acme/web-app"`);
+    expect(escritos.has("/remoto/repos/acme/.panel/web-app.Dockerfile")).toBe(
+      true,
+    );
   });
 
   it("escribe composeContent en panelDir como fichero compose", async () => {
@@ -1093,7 +1174,7 @@ describe("deployProyecto — variables build-time y GIT_SHA_SHORT", () => {
     expect(dockerfile?.[1]).toContain("FROM node:22-alpine AS runner");
     // Node 20 is out of support (no security patches) since April 2026.
     expect(dockerfile?.[1]).not.toContain("node:20");
-    expect(mockUnlink).toHaveBeenCalledWith(envLocal);
+    expect(mockRm).toHaveBeenCalledWith(envLocal, expect.anything());
   });
 
   // The app's dotenv (Next, Vite) can't escape a quote and expands $: wrap in
@@ -1831,6 +1912,27 @@ describe("borrarFicherosProyecto", () => {
     expect(mockEjecutar).toHaveBeenCalledWith(
       "ssh",
       expect.arrayContaining(["-v", "/remoto/repos/acme:/destino"]),
+      expect.anything(),
+    );
+  });
+
+  // Only code fetched from GitHub: it goes even when the data stays.
+  it("en un servidor remoto borra también el clon del Panel desde el que envía", async () => {
+    const { destino } = destinoRemoto();
+
+    await borrarFicherosProyecto("acme", "web-app", false, destino);
+
+    expect(mockRm).toHaveBeenCalledWith("/var/vicagr/repos/acme/web-app", {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  it("en local no borra el clon sin borrarDatos: en él viven los datos", async () => {
+    await borrarFicherosProyecto("acme", "web-app", false);
+
+    expect(mockRm).not.toHaveBeenCalledWith(
+      "/var/vicagr/repos/acme/web-app",
       expect.anything(),
     );
   });

@@ -504,7 +504,7 @@ describe("ProyectoFormModal — servidor", () => {
     expect(await crear()).toHaveLength(11);
   });
 
-  it("en un servidor remoto crea el Proyecto allí, solo de compose pegado o imagen", async () => {
+  it("en un servidor remoto crea el Proyecto allí, también desde un repositorio", async () => {
     render(
       <ProyectoFormModal
         clienteId={CLIENT_ID}
@@ -512,25 +512,21 @@ describe("ProyectoFormModal — servidor", () => {
         onClose={onClose}
       />,
     );
+    elegirServidor(/vps-prod/);
+
+    fireEvent.click(screen.getByLabelText("Tipo"));
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("option", { name: "Docker Compose" }));
     fireEvent.change(screen.getByLabelText(/repositorio/i), {
       target: { value: "https://github.com/org/repo" },
     });
-    elegirServidor(/vps-prod/);
-
-    expect(screen.queryByLabelText(/repositorio/i)).toBeNull();
     fireEvent.change(screen.getByLabelText(/dominio/i), {
       target: { value: "app.example.com" },
     });
-    fireEvent.click(screen.getByLabelText("Tipo"));
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Docker Compose",
-      "Docker Image",
-    ]);
-    fireEvent.click(screen.getByRole("option", { name: "Docker Compose" }));
 
     const args = await crear();
     expect(args[2]).toBe("app.example.com");
-    expect(args[3]).toBeUndefined();
+    expect(args[3]).toBe("https://github.com/org/repo");
     expect(args.at(-1)).toBe("srv-1");
   });
 

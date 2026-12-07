@@ -174,6 +174,7 @@ export async function destinoDeServidor(
     proceso: remotoDe(config, s.id),
     reposDir: `${RAIZ_SERVIDOR}/repos`,
     ficheros: ficherosPorSsh(remotoDe(config, s.id), RAIZ_SERVIDOR),
+    git: { sshCommand: `ssh -F '${config}'`, host: aliasServidor(s.id) },
   };
 }
 
