@@ -26,8 +26,6 @@ const PLANTILLAS: { value: Plantilla; label: string }[] = [
   { value: "nextjs", label: "Next.js" },
 ];
 
-// TODO(multiservidor PR 2c): repositories on a Servidor.
-const TIPOS_REMOTOS: TipoProyecto[] = ["compose", "image"];
 const EN_EL_PANEL = "";
 
 const USA_REPO: TipoProyecto[] = ["dockerfile", "nodejs"];
@@ -114,15 +112,8 @@ export function ProyectoFormModal({
   }
   function elegirServidor(elegido: string) {
     setServidorId(elegido);
-    if (elegido !== EN_EL_PANEL) {
-      if (!TIPOS_REMOTOS.includes(tipo)) setTipo("compose");
-      setRepositorioUrl("");
-    }
   }
   const remoto = servidorId !== EN_EL_PANEL;
-  const tipos = remoto
-    ? TIPOS.filter((t) => TIPOS_REMOTOS.includes(t.value))
-    : TIPOS;
   const opcionesServidor = [
     { value: EN_EL_PANEL, label: "Este Panel" },
     ...servidores.map((sv) => ({ value: sv.id, label: sv.nombre })),
@@ -134,7 +125,7 @@ export function ProyectoFormModal({
 
   const usaRepo = USA_REPO.includes(tipo);
   const repoOpcional = REPO_OPCIONAL.includes(tipo);
-  const mostrarRepo = !remoto && (usaRepo || repoOpcional);
+  const mostrarRepo = usaRepo || repoOpcional;
   const mostrarRama = usaRepo || (repoOpcional && repositorioUrl.trim() !== "");
 
   async function handleSubmit(e: React.FormEvent) {
@@ -269,9 +260,8 @@ export function ProyectoFormModal({
               />
               {remoto && (
                 <p className="font-body text-[11px] text-text-muted">
-                  De momento, en otro servidor solo se despliega un compose
-                  escrito en el editor o una imagen, sin Volúmenes. El servidor
-                  no se puede cambiar después.
+                  De momento, en otro servidor no hay Volúmenes ni copias. El
+                  servidor no se puede cambiar después.
                 </p>
               )}
             </div>
@@ -284,7 +274,7 @@ export function ProyectoFormModal({
             <Listbox
               id="tipo"
               value={tipo}
-              options={tipos}
+              options={TIPOS}
               onChange={setTipo}
             />
           </div>
