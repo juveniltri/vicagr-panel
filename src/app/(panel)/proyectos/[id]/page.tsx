@@ -567,22 +567,14 @@ export default async function DetalleProyectoPage({
 
       {pestana === "volumenes" && (
         <Card titulo="Volúmenes">
-          {proyecto.servidor ? (
-            <AvisoRemoto>
-              Los Volúmenes de un Proyecto en otro servidor llegarán en una
-              próxima versión. Mientras tanto, usa volúmenes con nombre en el
-              compose: Docker los guarda en {proyecto.servidor.nombre}.
-            </AvisoRemoto>
-          ) : (
-            <VolumenesPanel
-              proyectoId={id}
-              volumenesIniciales={volumenes}
-              ultimoDeployEn={
-                deploys.find((d) => d.resultado === "exito")?.iniciadoEn ?? null
-              }
-              esCompose={proyecto.tipo === "compose"}
-            />
-          )}
+          <VolumenesPanel
+            proyectoId={id}
+            volumenesIniciales={volumenes}
+            ultimoDeployEn={
+              deploys.find((d) => d.resultado === "exito")?.iniciadoEn ?? null
+            }
+            esCompose={proyecto.tipo === "compose"}
+          />
         </Card>
       )}
 

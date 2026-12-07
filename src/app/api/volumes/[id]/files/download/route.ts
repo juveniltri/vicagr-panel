@@ -5,7 +5,15 @@ import { type NextRequest } from "next/server";
 import { Zip, ZipPassThrough } from "fflate";
 import { auth } from "@/lib/auth";
 import { env } from "@/env";
-import { resolverRutaSinEnlaces, rutaHostVolumen } from "@/lib/volumenes";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
+import {
+  leerDeVolumenRemoto,
+  listarVolumenRemoto,
+  resolverRutaSinEnlaces,
+  respuestaErrorRemoto,
+  rutaEnVolumen,
+  rutaHostVolumen,
+} from "@/lib/volumenes";
 import { prisma } from "@/lib/prisma";
 
 async function resolveVolumen(id: string) {
@@ -17,9 +25,9 @@ async function resolveVolumen(id: string) {
 
 // Built as it is read: a volume can hold files far bigger than the Panel's
 // memory. Stored without compression, which is what media mostly is anyway.
-function zipEnStreaming(
-  ficheros: Array<{ nombre: string; ruta: string }>,
-): ReadableStream<Uint8Array> {
+type FicheroZip = { nombre: string; abrir: () => AsyncIterable<Uint8Array> };
+
+function zipEnStreaming(ficheros: FicheroZip[]): ReadableStream<Uint8Array> {
   async function* trozos() {
     let salida: Uint8Array[] = [];
     const vaciar = () => {
@@ -31,11 +39,11 @@ function zipEnStreaming(
       if (err) throw err;
       salida.push(trozo);
     });
-    for (const { nombre, ruta } of ficheros) {
+    for (const { nombre, abrir } of ficheros) {
       const entrada = new ZipPassThrough(nombre);
       zip.add(entrada);
-      for await (const trozo of createReadStream(ruta)) {
-        entrada.push(trozo as Buffer);
+      for await (const trozo of abrir()) {
+        entrada.push(trozo);
         yield* vaciar();
       }
       entrada.push(new Uint8Array(0), true);
@@ -70,34 +78,70 @@ export async function GET(
   const filesParam = req.nextUrl.searchParams.get("files");
   if (!filesParam) return new Response("files param required", { status: 400 });
 
-  const base = rutaHostVolumen(
-    env.REPOS_DIR,
-    volumen.proyecto.cliente.slug,
-    volumen.proyecto.nombre,
-    volumen.nombre,
-  );
-
   const subpath = req.nextUrl.searchParams.get("path") ?? "";
-  const dir = await resolverRutaSinEnlaces(base, subpath, {
-    reposDir: env.REPOS_DIR,
-  });
-  if (!dir) return new Response("Invalid path", { status: 400 });
-
   const nombres = filesParam
     .split(",")
-    .map((f) => f.trim())
+    .map((f) => path.basename(f.trim()))
     .filter(Boolean);
 
-  const ficheros: Array<{ nombre: string; ruta: string }> = [];
-  for (const nombre of nombres) {
-    const safeName = path.basename(nombre);
-    const ruta = await resolverRutaSinEnlaces(dir, safeName, {
-      permitirRaiz: false,
+  const ficheros: FicheroZip[] = [];
+  if (volumen.proyecto.servidorId) {
+    const dir = rutaEnVolumen(subpath);
+    if (!dir) return new Response("Invalid path", { status: 400 });
+    try {
+      const destino = await destinoDe(volumen.proyecto);
+      const base = rutaHostVolumen(
+        destino.reposDir,
+        volumen.proyecto.cliente.slug,
+        volumen.proyecto.nombre,
+        volumen.nombre,
+      );
+      // Only regular files: folders, links and names that are not there are
+      // left out, as below.
+      const regulares = new Set(
+        (await listarVolumenRemoto(destino, base, dir))
+          .filter((e) => e.tipo === "file")
+          .map((e) => e.nombre),
+      );
+      for (const nombre of new Set(nombres))
+        if (regulares.has(nombre))
+          ficheros.push({
+            nombre,
+            abrir: () => leerDeVolumenRemoto(destino, base, `${dir}/${nombre}`),
+          });
+    } catch (err) {
+      return respuestaErrorRemoto(
+        err,
+        new Response("No se pudo conectar con el servidor del Proyecto", {
+          status: 502,
+        }),
+      );
+    }
+  } else {
+    const base = rutaHostVolumen(
+      env.REPOS_DIR,
+      volumen.proyecto.cliente.slug,
+      volumen.proyecto.nombre,
+      volumen.nombre,
+    );
+    const dir = await resolverRutaSinEnlaces(base, subpath, {
+      reposDir: env.REPOS_DIR,
     });
-    if (!ruta) continue;
-    // Folders and names that are not there are left out.
-    const info = await lstat(ruta).catch(() => null);
-    if (info?.isFile()) ficheros.push({ nombre: safeName, ruta });
+    if (!dir) return new Response("Invalid path", { status: 400 });
+
+    for (const nombre of nombres) {
+      const ruta = await resolverRutaSinEnlaces(dir, nombre, {
+        permitirRaiz: false,
+      });
+      if (!ruta) continue;
+      // Folders and names that are not there are left out.
+      const info = await lstat(ruta).catch(() => null);
+      if (info?.isFile())
+        ficheros.push({
+          nombre,
+          abrir: () => createReadStream(ruta),
+        });
+    }
   }
 
   const timestamp = Date.now();

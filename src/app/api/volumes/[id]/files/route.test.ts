@@ -38,13 +38,32 @@ vi.mock("@/lib/volumenes", async (importOriginal) => {
       copyFile(temporal, destino),
     ),
     borrarEnVolumen: vi.fn(),
+    listarVolumenRemoto: vi.fn(),
+    subirAVolumenRemoto: vi.fn(),
+    borrarRemoto: vi.fn(),
   };
 });
+const DESTINO_REMOTO = vi.hoisted(() => ({
+  servidorId: "srv-1",
+  reposDir: "/remoto/repos",
+}));
+vi.mock("@/lib/docker/destinoRemoto", () => ({
+  destinoDe: vi.fn(async () => DESTINO_REMOTO),
+}));
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { borrarEnVolumen, moverAVolumen } from "@/lib/volumenes";
-import { DELETE, POST } from "./route";
+import { Writable } from "node:stream";
+import { ErrorProceso } from "@/lib/backups/procesos";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
+import {
+  borrarEnVolumen,
+  borrarRemoto,
+  listarVolumenRemoto,
+  moverAVolumen,
+  subirAVolumenRemoto,
+} from "@/lib/volumenes";
+import { DELETE, GET, POST } from "./route";
 
 const params = { params: Promise.resolve({ id: "v1" }) };
 
@@ -178,5 +197,157 @@ describe("POST /api/volumes/[id]/files", () => {
     );
 
     expect(res.status).toBe(500);
+  });
+});
+
+describe("Volumen de un Proyecto en un servidor remoto", () => {
+  const url = (query: Record<string, string>) => {
+    const u = new URL("http://localhost/api/volumes/v1/files");
+    for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+    return u;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    raiz.dir = "/remoto/repos/acme/web/volumes/galeria";
+    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
+    vi.mocked(prisma.volumen.findUnique).mockResolvedValue({
+      id: "v1",
+      nombre: "galeria",
+      proyecto: {
+        nombre: "web",
+        servidorId: "srv-1",
+        cliente: { slug: "acme" },
+      },
+    } as never);
+  });
+
+  it("lista la carpeta pedida en el servidor", async () => {
+    vi.mocked(listarVolumenRemoto).mockResolvedValue([
+      { nombre: "a.jpg", tipo: "file", tamaño: 3, modificadoEn: null },
+    ]);
+
+    const res = await GET(new NextRequest(url({ path: "fotos" })), params);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([
+      { nombre: "a.jpg", tipo: "file", tamaño: 3, modificadoEn: null },
+    ]);
+    expect(destinoDe).toHaveBeenCalledWith(
+      expect.objectContaining({ servidorId: "srv-1" }),
+    );
+    expect(listarVolumenRemoto).toHaveBeenCalledWith(
+      DESTINO_REMOTO,
+      raiz.dir,
+      "/v/fotos",
+    );
+  });
+
+  it("rechaza salir del Volumen sin llegar al servidor", async () => {
+    const res = await GET(new NextRequest(url({ path: "../../x" })), params);
+
+    expect(res.status).toBe(400);
+    expect(destinoDe).not.toHaveBeenCalled();
+  });
+
+  it("responde 404 si la carpeta no existe y 502 sin conexión", async () => {
+    vi.mocked(listarVolumenRemoto).mockRejectedValueOnce(
+      new ErrorProceso("", 3, ""),
+    );
+    expect(
+      (await GET(new NextRequest(url({ path: "nada" })), params)).status,
+    ).toBe(404);
+
+    vi.mocked(destinoDe).mockRejectedValueOnce(new Error("ssh: timeout"));
+    expect((await GET(new NextRequest(url({})), params)).status).toBe(502);
+  });
+
+  it("sube el cuerpo de la petición al servidor", async () => {
+    let recibido = "";
+    vi.mocked(subirAVolumenRemoto).mockImplementation(
+      async (_d, _b, _r, escribir) =>
+        escribir(
+          new Writable({
+            write(trozo: Buffer, _c, hecho) {
+              recibido += trozo.toString();
+              hecho();
+            },
+          }),
+        ),
+    );
+
+    const res = await POST(
+      new NextRequest(url({ path: "fotos", nombre: "../a.txt" }), {
+        method: "POST",
+        body: "hola",
+      }),
+      params,
+    );
+
+    expect(res.status).toBe(201);
+    expect(recibido).toBe("hola");
+    expect(subirAVolumenRemoto).toHaveBeenCalledWith(
+      DESTINO_REMOTO,
+      raiz.dir,
+      "/v/fotos/a.txt",
+      expect.any(Function),
+    );
+    expect(moverAVolumen).not.toHaveBeenCalled();
+  });
+
+  it("corta con 413 una subida mayor que el máximo", async () => {
+    vi.mocked(subirAVolumenRemoto).mockImplementation(
+      async (_d, _b, _r, escribir) =>
+        escribir(new Writable({ write: (_t, _c, hecho) => hecho() })),
+    );
+
+    const res = await POST(
+      new NextRequest(url({ nombre: "a.txt" }), {
+        method: "POST",
+        body: "más de diez bytes",
+      }),
+      params,
+    );
+
+    expect(res.status).toBe(413);
+  });
+
+  it("rechaza una carpeta fuera del Volumen y un nombre vacío", async () => {
+    const pedir = (q: Record<string, string>) =>
+      POST(new NextRequest(url(q), { method: "POST", body: "x" }), params);
+
+    expect((await pedir({ path: "../x", nombre: "a.txt" })).status).toBe(400);
+    expect((await pedir({ nombre: ".." })).status).toBe(400);
+    expect(subirAVolumenRemoto).not.toHaveBeenCalled();
+  });
+
+  it("si la subida falla en el servidor responde 500", async () => {
+    vi.mocked(subirAVolumenRemoto).mockRejectedValueOnce(new Error("ssh"));
+
+    const res = await POST(
+      new NextRequest(url({ nombre: "a.txt" }), { method: "POST", body: "x" }),
+      params,
+    );
+
+    expect(res.status).toBe(500);
+  });
+
+  it("borra en el servidor, nunca la raíz del Volumen", async () => {
+    const borrar = (ruta: string) =>
+      DELETE(
+        new NextRequest(url({ path: ruta }), { method: "DELETE" }),
+        params,
+      );
+
+    expect((await borrar("a.txt")).status).toBe(204);
+    expect(borrarRemoto).toHaveBeenCalledWith(
+      DESTINO_REMOTO,
+      raiz.dir,
+      "/v/a.txt",
+    );
+    expect((await borrar("x/..")).status).toBe(400);
+
+    vi.mocked(borrarRemoto).mockRejectedValueOnce(new Error("ssh"));
+    expect((await borrar("a.txt")).status).toBe(500);
   });
 });

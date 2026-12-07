@@ -19,7 +19,7 @@ export class ErrorProceso extends Error {
   }
 }
 
-function entorno(extra?: Record<string, string>): NodeJS.ProcessEnv {
+export function entorno(extra?: Record<string, string>): NodeJS.ProcessEnv {
   return {
     NODE_ENV: process.env.NODE_ENV,
     PATH: process.env.PATH ?? "",

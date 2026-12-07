@@ -14,7 +14,7 @@ import { env } from "@/env";
 import { IMAGEN_AUXILIAR } from "@/lib/backups/comandos";
 import { ejecutar, encadenar, ErrorProceso } from "@/lib/backups/procesos";
 import { logger } from "@/lib/logger";
-import { volumenSinEnlaces } from "@/lib/volumenes";
+import { estadoVolumenRemoto, volumenSinEnlaces } from "@/lib/volumenes";
 import {
   apuntarEnvFile,
   encontrarServicioPorPuerto,
@@ -582,10 +582,17 @@ async function sembrarVolumenesNuevos(params: {
   for (const v of params.volumenes) {
     // The checkout can bring a link where the Volumen goes: the compose and the
     // helpers below would mount what it points at.
-    if (!(await volumenSinEnlaces(env.REPOS_DIR, v.rutaHost)))
-      throw new Error(
+    const enlace = () =>
+      new Error(
         `El volumen ${v.rutaContenedor} pasa por un enlace simbólico en el repositorio: se cancela el deploy`,
       );
+    if (destino.servidorId) {
+      const estado = await estadoVolumenRemoto(destino, v.rutaHost);
+      if (!estado) throw enlace();
+      if (estado.vacio) vacios.push(v);
+      continue;
+    }
+    if (!(await volumenSinEnlaces(env.REPOS_DIR, v.rutaHost))) throw enlace();
     await mkdir(v.rutaHost, { recursive: true });
     if ((await readdir(v.rutaHost)).length === 0) vacios.push(v);
   }
@@ -675,7 +682,9 @@ async function entregarVolumenesANode(
   signal?: AbortSignal,
 ): Promise<void> {
   for (const { rutaHost } of volumenes) {
-    const info = await stat(rutaHost).catch(() => null);
+    const info = destino.servidorId
+      ? await estadoVolumenRemoto(destino, rutaHost)
+      : await stat(rutaHost).catch(() => null);
     if (!info || info.uid === UID_NODE) continue;
     onLog?.("→ Ajustando el propietario del volumen al usuario de la app...");
     const entregar = enVolumen(
