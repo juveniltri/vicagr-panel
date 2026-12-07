@@ -4,6 +4,7 @@ const m = vi.hoisted(() => ({
   limpiarAuxiliares: vi.fn(),
   iniciarProgramador: vi.fn(),
   iniciarVigilancia: vi.fn(),
+  iniciarSondeo: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
 }));
@@ -34,6 +35,7 @@ vi.mock("@/lib/backups/programador", () => ({
 vi.mock("@/lib/vigilancia", () => ({
   iniciarVigilancia: m.iniciarVigilancia,
 }));
+vi.mock("@/lib/github/sondeo", () => ({ iniciarSondeo: m.iniciarSondeo }));
 
 import { register } from "./instrumentation";
 
@@ -60,5 +62,6 @@ describe("arranque", () => {
     expect(m.error).toHaveBeenCalled();
     expect(m.iniciarProgramador).toHaveBeenCalled();
     expect(m.iniciarVigilancia).toHaveBeenCalled();
+    expect(m.iniciarSondeo).toHaveBeenCalled();
   });
 });

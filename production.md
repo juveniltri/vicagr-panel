@@ -198,6 +198,12 @@ En cada repositorio: **Settings → Webhooks → Add webhook**.
 
 Configuración → Webhook de GitHub del Panel muestra estos datos para copiarlos.
 
+Si GitHub no puede llegar al Panel (por ejemplo, un Panel en casa detrás de NAT), no hace falta el
+webhook: el Panel consulta cada 2 minutos la rama de los Proyectos con Auto-deploy con
+`git ls-remote` (saliente, con la credencial SSH del Proyecto) y despliega los commits nuevos con
+origen «sondeo». El intervalo está en Configuración → Deploys; 0 lo desactiva. Con los dos, cada
+commit se despliega una vez.
+
 ### A12. Backups
 
 En **Configuración → Backups**:
@@ -1042,8 +1048,9 @@ completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
 > El Panel conecta con los servidores, vigila su estado, levanta su Traefik y despliega en ellos
 > Proyectos de cualquier tipo, también desde repositorio: el Panel descarga el código de GitHub y
 > lo envía al servidor con `git push` por SSH, así que el servidor no necesita acceso a GitHub.
-> También tienen Volúmenes, con su gestor de ficheros. De momento un Proyecto remoto no tiene copias,
-> y el servidor no se cambia tras crearlo.
+> También tienen Volúmenes, con su gestor de ficheros, y auto-deploy por sondeo (§ A11), que no
+> necesita que GitHub llegue al Panel. De momento un Proyecto remoto no tiene copias, y el servidor
+> no se cambia tras crearlo.
 
 ### G1. Tailscale
 
@@ -1180,7 +1187,8 @@ otro Traefik: el remoto no se actualiza solo.
 
 Cada minuto el Panel lee la CPU, la RAM y el disco de cada servidor, los contenedores en marcha y la
 versión de Docker. Lo muestra en **Configuración → Servidores** y en la tarjeta **VPS** del
-Dashboard. Si un servidor falla dos lecturas seguidas, avisa con **Servidor sin conexión** por los
+Dashboard. Las listas de Proyectos y el Dashboard marcan cada Proyecto con `local` o el nombre de
+su servidor, en rojo si no responde. Si un servidor falla dos lecturas seguidas, avisa con **Servidor sin conexión** por los
 canales de notificación, y con **Servidor recuperado** cuando vuelve.
 
 Los Proyectos de un servidor sin conexión siguen funcionando: cada VPS tiene su Traefik, que renueva

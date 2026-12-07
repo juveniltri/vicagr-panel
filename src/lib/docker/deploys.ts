@@ -57,7 +57,7 @@ export async function limpiarDeploysHuerfanos(
 
 export async function ejecutarDeploy(params: {
   proyectoId: string;
-  origen?: "manual" | "webhook" | "rollback";
+  origen?: "manual" | "webhook" | "rollback" | "sondeo";
   tipo: string;
   repoUrl?: string | null;
   rama: string;

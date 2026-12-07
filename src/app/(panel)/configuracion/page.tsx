@@ -117,6 +117,7 @@ export default async function ConfiguracionPage({
               <Tarjeta>
                 <ConfiguracionDeploys
                   timeoutMinutos={configDeploys.timeoutMinutos}
+                  sondeoMinutos={configDeploys.sondeoMinutos}
                 />
               </Tarjeta>
             </>

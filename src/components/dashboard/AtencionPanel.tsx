@@ -7,6 +7,7 @@ import { rollbackAction } from "@/app/(panel)/actions";
 import type { ProyectoAtencion } from "@/lib/schemas/dashboard";
 import { shaCorto } from "@/lib/formatHace";
 import { StatusBadge } from "./StatusBadge";
+import { EtiquetaServidor } from "./EtiquetaServidor";
 
 export type RutaSinServicio = {
   proyectoId: string;
@@ -20,10 +21,12 @@ export function AtencionPanel({
   proyectos,
   avisoBackups = null,
   rutasSinServicio = [],
+  conServidores = false,
 }: {
   proyectos: ProyectoAtencion[];
   avisoBackups?: string | null;
   rutasSinServicio?: RutaSinServicio[];
+  conServidores?: boolean;
 }) {
   return (
     <section aria-labelledby="atencion-titulo" className="flex flex-col gap-3">
@@ -86,7 +89,7 @@ export function AtencionPanel({
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {proyectos.map((p) => (
-            <TarjetaAtencion key={p.id} p={p} />
+            <TarjetaAtencion key={p.id} p={p} conServidores={conServidores} />
           ))}
         </div>
       )}
@@ -94,7 +97,13 @@ export function AtencionPanel({
   );
 }
 
-function TarjetaAtencion({ p }: { p: ProyectoAtencion }) {
+function TarjetaAtencion({
+  p,
+  conServidores,
+}: {
+  p: ProyectoAtencion;
+  conServidores: boolean;
+}) {
   const router = useRouter();
   const [enviando, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -126,6 +135,7 @@ function TarjetaAtencion({ p }: { p: ProyectoAtencion }) {
         <span className="font-display text-[15px] font-semibold">
           {p.cliente} / {p.nombre}
         </span>
+        {conServidores && <EtiquetaServidor servidor={p.servidor} />}
         <span className="ml-auto font-body text-xs text-text-secondary">
           {esError ? p.hace : [p.rama, p.origen].filter(Boolean).join(" · ")}
         </span>

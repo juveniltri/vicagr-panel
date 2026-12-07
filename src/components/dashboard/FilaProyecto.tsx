@@ -7,6 +7,7 @@ import { deployProyectoAction } from "@/app/(panel)/actions";
 import type { ProyectoResumen } from "@/lib/schemas/dashboard";
 import { diasHasta, shaCorto } from "@/lib/formatHace";
 import { StatusBadge } from "./StatusBadge";
+import { EtiquetaServidor } from "./EtiquetaServidor";
 import { AbrirUrlBoton } from "./AbrirUrlBoton";
 import { LogsModal } from "./LogsModal";
 import { RESULTADO_DEPLOY } from "./DeploysRecientes";
@@ -36,7 +37,14 @@ function EtiquetaTls({ ssl }: { ssl: ProyectoResumen["ssl"] }) {
   return <span className="text-[11px] text-running-text">TLS</span>;
 }
 
-export function FilaProyecto({ p }: { p: ProyectoResumen }) {
+export function FilaProyecto({
+  p,
+  conServidores = false,
+}: {
+  p: ProyectoResumen;
+  // Without any Servidor every Proyecto is local: the tag would say nothing.
+  conServidores?: boolean;
+}) {
   const router = useRouter();
   const [logsAbiertos, setLogsAbiertos] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +73,11 @@ export function FilaProyecto({ p }: { p: ProyectoResumen }) {
           <StatusBadge estado={p.estado} />
           <span className="font-semibold">{p.nombre}</span>
         </Link>
+        {conServidores && (
+          <span className="block mt-1 ml-[22px]">
+            <EtiquetaServidor servidor={p.servidor} />
+          </span>
+        )}
         {error && (
           <p role="alert" className="mt-1 text-[11.5px] text-error-text">
             {error}

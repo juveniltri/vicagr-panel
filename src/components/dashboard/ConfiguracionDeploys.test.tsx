@@ -11,10 +11,13 @@ vi.mock("@/app/(panel)/actions", () => ({
 import { ConfiguracionDeploys } from "./ConfiguracionDeploys";
 import { ToastProvider } from "@/components/ui/Toast";
 
-function renderizar(timeoutMinutos = 30) {
+function renderizar(timeoutMinutos = 30, sondeoMinutos = 2) {
   return render(
     <ToastProvider>
-      <ConfiguracionDeploys timeoutMinutos={timeoutMinutos} />
+      <ConfiguracionDeploys
+        timeoutMinutos={timeoutMinutos}
+        sondeoMinutos={sondeoMinutos}
+      />
     </ToastProvider>,
   );
 }
@@ -41,10 +44,23 @@ describe("ConfiguracionDeploys", () => {
     await user.type(campo, "60");
     await user.click(screen.getByRole("button", { name: "Guardar" }));
 
-    expect(mockGuardar).toHaveBeenCalledWith(60);
+    expect(mockGuardar).toHaveBeenCalledWith(60, 2);
     expect(
       await screen.findByText("Configuración guardada"),
     ).toBeInTheDocument();
+  });
+
+  it("muestra y guarda el intervalo del sondeo", async () => {
+    const user = userEvent.setup();
+    renderizar(30, 5);
+
+    const campo = screen.getByLabelText("Buscar commits nuevos cada (min)");
+    expect(campo).toHaveValue(5);
+    await user.clear(campo);
+    await user.type(campo, "0");
+    await user.click(screen.getByRole("button", { name: "Guardar" }));
+
+    expect(mockGuardar).toHaveBeenCalledWith(30, 0);
   });
 
   it("muestra el error si el servidor rechaza el valor", async () => {

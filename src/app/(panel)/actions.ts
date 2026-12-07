@@ -436,10 +436,11 @@ export async function asignarCredencialAction(
 
 export async function guardarConfiguracionDeploysAction(
   timeoutMinutos: number,
+  sondeoMinutos: number,
 ) {
   try {
     const api = await createServerCaller();
-    await api.configuracion.guardarDeploys({ timeoutMinutos });
+    await api.configuracion.guardarDeploys({ timeoutMinutos, sondeoMinutos });
   } catch (err) {
     return { error: parseTRPCError(err, "Error al guardar la configuración") };
   }

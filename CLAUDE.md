@@ -307,6 +307,14 @@ en el `omit` global de `src/lib/prisma.ts` (para leerlos: `select` u `omit: { �
 https/ssh), responde `202` y despliega en segundo plano el sha exacto del push. Al crear el webhook
 GitHub envía un `ping`: si en _Recent Deliveries_ no aparece nada, GitHub no ha llamado al panel.
 
+**Sondeo** (`src/lib/github/sondeo.ts`, desde `src/instrumentation.ts`): para un Panel tras NAT. Cada
+`ConfiguracionDeploy.sondeoMinutos` (2 por defecto, 0 = desactivado) hace `git ls-remote` de la rama de los
+Proyectos con auto-deploy (`shaDeRama`, clave en `.panel/<proyecto>.sondeo_key`, distinta de la del deploy) y lanza
+`lanzarDeploy` con origen `sondeo` si el head cambió respecto a `Proyecto.shaSondeado` y no es el sha del último deploy
+(así no repite lo que desplegó el webhook ni deshace un rollback). La primera lectura, y la siguiente a activar el
+auto-deploy o cambiar rama/repositorio (ponen `shaSondeado` a null), solo apunta el head. Un Proyecto desplegándose o
+restaurándose se salta sin apuntar nada.
+
 ### Nota — guía de usuario
 
 La guía vive en `docs/guia-usuario.md` y el Panel la muestra en `/guia` (`src/lib/guia.ts` +
@@ -384,7 +392,7 @@ Términos clave — usar exactamente estos nombres en ficheros, variables y mens
 - **Servicio** — cada contenedor dentro de un proyecto
 - **Red de proyecto** — red Docker bridge dedicada al proyecto
 - **Deploy** — acción de desplegar o redesplegar desde GitHub
-- **Auto-deploy** — toggle que activa deploy automático al recibir webhook
+- **Auto-deploy** — toggle que activa deploy automático al recibir webhook o al detectar el sondeo un commit nuevo
 - **Proxy** — Traefik; el reverse proxy
 - **Dominio** — nombre asociado a un servicio, enrutado por Traefik
 - **Certificado** — SSL/TLS emitido por Let's Encrypt

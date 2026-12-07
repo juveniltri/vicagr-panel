@@ -26,6 +26,7 @@ enum OrigenDeploy {
   manual
   webhook
   rollback
+  sondeo
 }
 
 enum TipoProyecto {
@@ -93,6 +94,9 @@ model Proyecto {
   autoDeployHabilitado  Boolean           @default(false)
   ultimoDeployEn        DateTime?
   ultimoDeployRama      String?
+  // Head of `rama` at the last sondeo; null until the first one, which only
+  // records it.
+  shaSondeado           String?
   credencialId          String?
   credencial            Credencial?       @relation(fields: [credencialId], references: [id], onDelete: SetNull)
   tipo                  TipoProyecto      @default(compose)
@@ -211,6 +215,8 @@ model ConfiguracionDeploy {
   id             String @id @default("default")
   // 0 disables the automatic cancellation.
   timeoutMinutos Int    @default(30)
+  // How often the sondeo asks GitHub for new commits; 0 turns it off.
+  sondeoMinutos  Int    @default(2)
 }
 
 model ConfiguracionNotificacion {

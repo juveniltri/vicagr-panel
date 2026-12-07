@@ -125,6 +125,12 @@ Objetivo: poner en marcha el Proyecto con el último commit de su rama y seguir 
 
 Objetivo: que cada push a la rama del Proyecto lo despliegue solo.
 
+> **Sin webhook también funciona.** Cada 2 minutos el Panel pregunta a GitHub por el último commit
+> de la rama de cada Proyecto con **Auto-deploy** y, si hay uno nuevo, lo despliega con origen
+> «sondeo». Basta con activar el interruptor del paso 4. El webhook solo hace falta si quieres que el
+> deploy empiece al momento, y GitHub solo puede llamar al Panel si se llega a él desde Internet.
+> Ver «Sin webhook: el sondeo» más abajo.
+
 1. Ve a **Configuración → Webhook de GitHub** y copia los datos que muestra.
 2. En GitHub, en el repositorio: **Settings → Webhooks → Add webhook**.
    - **Payload URL**: la que muestra el Panel (`https://<dominio del Panel>/api/webhooks/github`).
@@ -157,12 +163,26 @@ su secreto, en GitHub hace falta un webhook por Proyecto, cada uno con su secret
 
 ![Resumen de un Proyecto con el interruptor de Auto-deploy](../public/guia/proyecto-resumen.png)
 
+### Sin webhook: el sondeo
+
+- El intervalo se cambia en **Configuración → Deploys** («Buscar commits nuevos cada»), entre 1 y
+  60 minutos. Con 0 se desactiva y solo queda el webhook.
+- Un repositorio privado necesita una **credencial SSH** asignada al Proyecto, la misma que usa el
+  deploy.
+- La primera comprobación tras activar el Auto-deploy, cambiar la rama o el repositorio solo
+  apunta en qué commit está la rama: los commits anteriores no se despliegan solos.
+- Un rollback se respeta: el sondeo solo despliega cuando llega un commit nuevo a la rama.
+- Si el webhook también llega, el commit se despliega una sola vez.
+
 ### Si algo falla
 
 - **En Recent Deliveries no aparece nada**: GitHub no ha llamado al Panel; revisa la Payload URL.
 - **Aparece con error 401**: el secret no coincide con el de la VPS.
 - **Llega pero no despliega**: el push no era a la rama del Proyecto, o el Auto-deploy está
   desactivado.
+- **Con el sondeo no despliega**: espera al intervalo de Configuración → Deploys (2 minutos por
+  defecto) y comprueba que el Auto-deploy está activo y que el Proyecto tiene la credencial SSH si
+  el repositorio es privado.
 
 ## 5. Añadir variables de entorno
 
@@ -384,7 +404,10 @@ copia suya, por si la causa es un fallo de detección.
   avisa si la última copia de seguridad falló o no hay ninguna correcta en 26 horas.
 - **Contadores**: Proyectos totales, en marcha, parados y con error.
 - **Últimos deploys**: los más recientes de todos los Proyectos, con commit, origen (manual,
-  webhook o rollback), resultado y hace cuánto.
+  webhook, sondeo o rollback), resultado y hace cuánto.
+- **Dónde está cada Proyecto**: si hay servidores dados de alta, «Requiere atención» y «Últimos
+  deploys» marcan cada Proyecto con `local` (la máquina del Panel) o el nombre de su servidor, en
+  rojo y con «!» si ese servidor no responde.
 - **VPS**: estado de PostgreSQL, Docker, Traefik, los certificados (avisa de los que caducan
   pronto) y los backups, y la versión del Panel. Debajo, el uso de CPU, memoria y disco.
 
@@ -392,8 +415,10 @@ copia suya, por si la causa es un fallo de detección.
 
 ![Lista de Proyectos por Cliente](../public/guia/proyectos.png)
 
-- **Filtrar**: por nombre, dominio o repositorio, y por estado (Todos, Error, Deploying,
-  Running, Stopped).
+- **Filtrar**: por nombre, dominio o repositorio, por estado (Todos, Error, Deploying,
+  Running, Stopped) y, si hay servidores dados de alta, por servidor.
+- Con servidores dados de alta, cada Proyecto lleva debajo de su nombre la etiqueta `local` o la
+  de su servidor (también en la cabecera de su detalle).
 - **Nuevo cliente**: abre el formulario de Cliente.
 - Cada **Cliente** es una tarjeta con su red Docker y sus Proyectos. Botones: **+ Proyecto**,
   **Editar** (cambiar el nombre) y **Eliminar** (solo si no tiene Proyectos).
@@ -594,7 +619,8 @@ Si aun así no se puede entrar al Panel, hay un **acceso de emergencia** que no 
 - **Red de proyecto**: la red Docker de un Cliente (`cliente-<slug>-network`); aísla sus
   Proyectos de los de otros Clientes.
 - **Deploy**: desplegar o redesplegar un Proyecto desde su repositorio.
-- **Auto-deploy**: deploy automático al hacer push a la rama del Proyecto.
+- **Auto-deploy**: deploy automático al hacer push a la rama del Proyecto, por webhook o por
+  sondeo.
 - **Rollback**: redesplegar un commit anterior.
 - **Proxy**: Traefik, que recibe las visitas y las envía al Proyecto de cada dominio.
 - **Dominio**: el nombre con el que se visita un Proyecto.

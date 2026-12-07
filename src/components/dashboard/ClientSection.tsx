@@ -11,9 +11,11 @@ import { ProyectoFormModal, type ServidorElegible } from "./ProyectoForm";
 export function ClientSection({
   cliente,
   servidores = [],
+  conServidores = false,
 }: {
   cliente: ClienteConProyectos;
   servidores?: ServidorElegible[];
+  conServidores?: boolean;
 }) {
   const router = useRouter();
   const [showEditCliente, setShowEditCliente] = useState(false);
@@ -122,7 +124,11 @@ export function ClientSection({
             </thead>
             <tbody>
               {cliente.proyectos.map((proyecto) => (
-                <FilaProyecto key={proyecto.id} p={proyecto} />
+                <FilaProyecto
+                  key={proyecto.id}
+                  p={proyecto}
+                  conServidores={conServidores}
+                />
               ))}
             </tbody>
           </table>

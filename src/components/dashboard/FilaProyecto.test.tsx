@@ -32,6 +32,7 @@ const base: ProyectoResumen = {
   nombre: "dp",
   clienteSlug: "microcapilar",
   estado: "running",
+  servidor: null,
   dominio: "dp.microcapilar.es",
   repositorioUrl: "https://github.com/microcapilar/dp",
   rama: "main",
@@ -53,11 +54,11 @@ const base: ProyectoResumen = {
   },
 };
 
-function renderFila(p: ProyectoResumen = base) {
+function renderFila(p: ProyectoResumen = base, conServidores = false) {
   return render(
     <table>
       <tbody>
-        <FilaProyecto p={p} />
+        <FilaProyecto p={p} conServidores={conServidores} />
       </tbody>
     </table>,
   );
@@ -66,6 +67,19 @@ function renderFila(p: ProyectoResumen = base) {
 beforeEach(() => vi.clearAllMocks());
 
 describe("FilaProyecto", () => {
+  it("con servidores dados de alta dice dónde está desplegado", () => {
+    renderFila(
+      { ...base, servidor: { nombre: "vps-prod", sinConexion: false } },
+      true,
+    );
+    expect(screen.getByTitle("Desplegado en vps-prod")).toBeInTheDocument();
+  });
+
+  it("sin servidores no muestra la etiqueta: todo es local", () => {
+    renderFila();
+    expect(screen.queryByText("local")).not.toBeInTheDocument();
+  });
+
   it("enlaza al detalle y muestra estado, tipo, dominio y commit corto", () => {
     renderFila();
     const fila = screen.getByRole("row");
