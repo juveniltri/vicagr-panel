@@ -781,8 +781,11 @@ DATABASE_URL=postgresql://vicagr:<DB_PASSWORD>@db:5432/vicagr
 passkey para entrar en los Paneles de las VPS de desarrollo y de producción. Los usuarios de los
 CRMs siguen en cada CRM.
 
-- **Dónde:** una sola instalación, en la **VPS de producción**. El Panel de desarrollo entra contra
-  esa misma instalación. Nunca al revés: se puede romper la VPS de desarrollo sin perder el acceso.
+- **Dónde:** una sola instalación, como Proyecto de uno de los Paneles, en la máquina más estable
+  de las que la usan: romper un entorno de pruebas no debe dejarte sin acceso a los demás. Todos los
+  Paneles y aplicaciones conectados tienen que llegar a su dominio por HTTPS **desde su servidor**,
+  no solo desde el navegador. En una máquina sin IP pública (un homelab tras NAT), solo pueden
+  usarlo los Paneles y Proyectos de esa misma red, y el certificado se pide por DNS (§ F1).
 - **Qué necesita cada parte:** instalarlo (§ F1–F5) funciona con cualquier versión del Panel desde
   la 2.3.0. Conectar el Panel (§ F6–F8) necesita la 2.5.0.
 - **Respaldo:** el usuario y la contraseña de cada Panel siguen funcionando siempre. No los borres
@@ -795,6 +798,13 @@ CRMs siguen en cada CRM.
    si lo cambias más adelante, hay que volver a registrarlas.** Déjalo en gris **antes** de crear la
    ruta de § F2: las passkeys exigen HTTPS con un certificado válido, y detrás del proxy Traefik no
    lo obtiene.
+
+   **Si la máquina no es accesible desde Internet** (un homelab tras NAT, o un dominio que resuelve a
+   una IP privada), Let's Encrypt no puede validarlo por HTTP ni TLS-ALPN: el log de Traefik dice
+   `no valid A records found` y sirve su certificado por defecto. Pídelo por DNS: token de Cloudflare
+   en Configuración → Proxy (§ C1–C2) y, en la ruta de § F2, marca **Detrás del proxy de Cloudflare**
+   y **desmarca Solo desde Cloudflare** (el tráfico no pasa por Cloudflare: con ella, todo daría 403).
+
 2. Genera los dos secretos y **guárdalos en vuestro gestor de contraseñas**:
 
    ```bash
@@ -962,6 +972,10 @@ cambia la versión de la imagen en el editor de compose y haz **Deploy**.
   Si falla solo desde el contenedor de la VPS de producción, revisa que la VPS pueda llegar a su
   propia IP pública (el Panel entra por el dominio y vuelve a pasar por Traefik).
 
+- **La prueba de arriba falla con `self-signed certificate` (`DEPTH_ZERO_SELF_SIGNED_CERT`):** Traefik
+  no tiene certificado para el dominio de Pocket ID y sirve el suyo por defecto (`TRAEFIK DEFAULT
+CERT`). Busca el motivo con `docker logs traefik 2>&1 | grep -iE 'acme|<dominio>'`; si dice
+  `no valid A records found`, la máquina no es accesible desde Internet: ver § F1.
 - **Pocket ID dice que la URL de retorno no es válida:** revisa **Callback URLs**: debe ser exactamente
   `https://<dominio del Panel>/api/auth/callback/pocket-id`.
 - **Pocket ID te rechaza al volver a un Panel concreto:** esa persona no está en el grupo de esa
@@ -972,6 +986,50 @@ cambia la versión de la imagen en el editor de compose y haz **Deploy**.
   Si el servidor está bien, prueba otro navegador o regístrala desde el móvil, abriendo allí Pocket ID:
   el aviso «Passkey no encontrada» solo indica que aún no tienes ninguna.
 - **Te has quedado sin sesión antes de registrar la primera passkey:** usa el comando de § F8.
+
+### F11. Mover Pocket ID a otra máquina o dominio
+
+Se conserva todo (usuarios, grupos, aplicaciones OIDC con sus secretos y los identificadores, así que
+los vínculos de **Usuarios → Pocket ID** de los Paneles siguen valiendo) si el destino usa **la misma
+`POCKET_ID_ENCRYPTION_KEY`** y la misma versión de la imagen. Con otro dominio, las passkeys no
+sirven: cada persona registra una nueva (paso 5).
+
+1. **Sacar los datos** en la máquina de origen, sin pararlo (`pg_dump` da una foto coherente):
+
+   ```bash
+   docker ps --format '{{.Names}}' | grep pocket-id     # <app> y <app>-db
+   docker exec <app>-db pg_dump -U pocketid -Fc pocketid > pocketid.dump
+   docker run --rm --volumes-from <app> -v "$PWD":/salida busybox:1.37.0      tar --numeric-owner -cf /salida/datos.tar -C /app/data .
+   sha256sum pocketid.dump datos.tar
+   ```
+
+   Llévalos al destino (`scp`, entre comillas la ruta remota si usas `*` en zsh) y comprueba la
+   huella. Contienen los secretos de las aplicaciones OIDC: bórralos de todas partes al terminar.
+
+2. **Crear el Proyecto en el Panel de destino** como en § F2, con el compose de origen **sin cambios**
+   y sus variables, cambiando solo `POCKET_ID_URL` si cambia el dominio. Con IPs permitidas en la
+   ruta hasta terminar. **Deploy**, y no entres en `/setup`.
+
+3. **Restaurar** en el destino:
+
+   ```bash
+   docker stop <app>
+   docker exec <app>-db dropdb -U pocketid pocketid
+   docker exec <app>-db createdb -U pocketid pocketid
+   docker exec -i <app>-db pg_restore -U pocketid -d pocketid --no-owner --exit-on-error < pocketid.dump
+   docker run --rm -i --volumes-from <app> busybox:1.37.0      sh -c 'find /app/data -mindepth 1 -delete && tar --numeric-owner -xf - -C /app/data' < datos.tar
+   docker start <app>
+   ```
+
+4. **Comprobar:** los dos contenedores `healthy`, ningún `ERR`/`FTL` en `docker logs <app>` (uno sobre
+   _decrypt_ o _encryption_ indica otra `POCKET_ID_ENCRYPTION_KEY`) y los usuarios en la BD:
+   `docker exec <app>-db psql -U pocketid -d pocketid -c 'SELECT username, email FROM users;'`.
+
+5. **Con otro dominio:** entra con `one-time-access-token` (§ F8), registra dos passkeys y envía un
+   enlace de un solo uso al resto. Cambia `OIDC_ISSUER` en el `.env` de cada Panel (§ F7) y el issuer
+   de las demás aplicaciones; las Callback URLs no cambian. Quita las IPs permitidas.
+
+6. Cuando todo funcione, elimina el Proyecto de origen.
 
 ---
 
