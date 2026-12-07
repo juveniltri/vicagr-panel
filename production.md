@@ -1042,7 +1042,8 @@ completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
 > El Panel conecta con los servidores, vigila su estado, levanta su Traefik y despliega en ellos
 > Proyectos de cualquier tipo, también desde repositorio: el Panel descarga el código de GitHub y
 > lo envía al servidor con `git push` por SSH, así que el servidor no necesita acceso a GitHub.
-> De momento un Proyecto remoto no tiene Volúmenes ni copias, y el servidor no se cambia tras crearlo.
+> También tienen Volúmenes, con su gestor de ficheros. De momento un Proyecto remoto no tiene copias,
+> y el servidor no se cambia tras crearlo.
 
 ### G1. Tailscale
 

@@ -260,8 +260,8 @@ export function ProyectoFormModal({
               />
               {remoto && (
                 <p className="font-body text-[11px] text-text-muted">
-                  De momento, en otro servidor no hay Volúmenes ni copias. El
-                  servidor no se puede cambiar después.
+                  De momento, los Proyectos de otro servidor no tienen copias.
+                  El servidor no se puede cambiar después.
                 </p>
               )}
             </div>

@@ -71,7 +71,7 @@ const proyectoInput = z.object({
 
 // Opens the SSH connection to the Proyecto's Servidor (or returns the local
 // Docker): an unreachable Servidor is the user's to fix, not a Panel bug.
-async function destinoDelProyecto(proyecto: {
+export async function destinoDelProyecto(proyecto: {
   servidorId: string | null;
 }): Promise<Destino> {
   try {
@@ -205,7 +205,7 @@ export async function lanzarDeploy(
     : variablesDB.filter((v) => v.enBuildTime).map(descifrada);
   const volumenes = volumenesDB.map((v) => ({
     rutaHost: rutaHostVolumen(
-      env.REPOS_DIR,
+      destino.reposDir,
       proyecto.cliente.slug,
       proyecto.nombre,
       v.nombre,

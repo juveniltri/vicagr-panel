@@ -142,8 +142,16 @@ vi.mock("@/lib/notificaciones", () => ({
 
 // The Docker of the Proyecto's machine: the Panel's own, or a Servidor's.
 const { DESTINO_LOCAL, DESTINO_REMOTO } = vi.hoisted(() => ({
-  DESTINO_LOCAL: { servidorId: null, nombre: "local" },
-  DESTINO_REMOTO: { servidorId: "srv-1", nombre: "hetzner-1" },
+  DESTINO_LOCAL: {
+    servidorId: null,
+    nombre: "local",
+    reposDir: "/var/vicagr/repos",
+  },
+  DESTINO_REMOTO: {
+    servidorId: "srv-1",
+    nombre: "hetzner-1",
+    reposDir: "/remoto/repos",
+  },
 }));
 vi.mock("@/lib/docker/destinoRemoto", () => ({
   destinoDe: vi.fn(async (p: { servidorId: string | null }) =>
@@ -1899,6 +1907,37 @@ describe("proyectos.deploy — con variables de entorno", () => {
         volumenes: [
           {
             rutaHost: "/var/vicagr/repos/cliente-uno/web-app/volumes/galeria",
+            rutaContenedor: "/app/public/galeria",
+          },
+        ],
+      }),
+    );
+  });
+
+  it("en un servidor remoto calcula la rutaHost en la carpeta de repos del servidor", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...mockProyectoConRepo,
+      servidorId: "srv-1",
+    } as never);
+    vi.mocked(prisma.variableEntorno.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.volumen.findMany).mockResolvedValue([
+      {
+        id: "v1",
+        proyectoId: "p1",
+        nombre: "galeria",
+        rutaContenedor: "/app/public/galeria",
+        creadoEn: new Date(),
+      },
+    ] as never);
+
+    const ctx = await createContext();
+    await createCaller(ctx).proyectos.deploy({ id: "p1" });
+
+    expect(ejecutarDeploy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        volumenes: [
+          {
+            rutaHost: "/remoto/repos/cliente-uno/web-app/volumes/galeria",
             rutaContenedor: "/app/public/galeria",
           },
         ],

@@ -1449,6 +1449,90 @@ describe("deployProyecto — Volúmenes nuevos", () => {
     expect(ordenDe(mockEncadenar)).toBeLessThan(ordenDe(mockSpawn));
   });
 
+  // The Panel cannot see the Servidor's disk: one script there checks for
+  // links, creates the folder and says whether it is empty.
+  describe("en un servidor remoto", () => {
+    const rutaRemota = "/remoto/repos/acme/web-app/volumes/uploads";
+    const enRemoto = (destino: Destino) => ({
+      ...conVolumen,
+      volumenes: [
+        { rutaHost: rutaRemota, rutaContenedor: "/var/www/html/wp-content" },
+      ],
+      destino,
+    });
+    const estado = (respuesta: string | Error) =>
+      mockEjecutar.mockImplementation(async (_c: string, args: string[]) => {
+        if (!args.join(" ").includes("ls -A")) return "";
+        if (respuesta instanceof Error) throw respuesta;
+        return respuesta;
+      });
+
+    it("siembra el Volumen vacío en el servidor, sin tocar el disco del Panel", async () => {
+      const { destino } = destinoRemoto();
+      estado("vacio 0\n");
+      mockListContainers.mockResolvedValue([{ Id: "previo123", Labels: {} }]);
+
+      await deployProyecto(enRemoto(destino));
+
+      const consulta = mockEjecutar.mock.calls.find(([, a]) =>
+        (a as string[]).join(" ").includes("ls -A"),
+      );
+      expect(consulta?.[0]).toBe("ssh");
+      expect(consulta?.[1]).toEqual(
+        expect.arrayContaining(["/remoto/repos", rutaRemota]),
+      );
+      expect(mockReaddir).not.toHaveBeenCalledWith(rutaRemota);
+      expect(mockMkdir).not.toHaveBeenCalledWith(rutaRemota, expect.anything());
+      const [origen, destinoTar] = mockEncadenar.mock.calls[0];
+      expect(origen.comando).toBe("ssh");
+      expect(destinoTar.args).toEqual(
+        expect.arrayContaining([`${rutaRemota}:/destino`]),
+      );
+    });
+
+    it("no siembra un Volumen que ya tiene datos", async () => {
+      const { destino } = destinoRemoto();
+      estado("lleno 0\n");
+
+      await deployProyecto(enRemoto(destino));
+
+      expect(mockEncadenar).not.toHaveBeenCalled();
+    });
+
+    it("cancela el deploy si la carpeta del Volumen pasa por un enlace", async () => {
+      const { destino } = destinoRemoto();
+      estado(new ErrorProceso("enlace", 4, ""));
+
+      await expect(deployProyecto(enRemoto(destino))).rejects.toThrow(
+        /enlace simbólico/,
+      );
+      expect(mockSpawn).not.toHaveBeenCalledWith(
+        "ssh",
+        expect.arrayContaining(["up"]),
+        expect.anything(),
+      );
+    });
+
+    it("en Node.js entrega al usuario node un Volumen que no es suyo", async () => {
+      const { destino } = destinoRemoto();
+      estado("lleno 0\n");
+
+      await deployProyecto({
+        ...enRemoto(destino),
+        tipo: "nodejs",
+        imagenUrl: undefined,
+      });
+
+      const chown = mockEjecutar.mock.calls.find(([, a]) =>
+        (a as string[]).includes("chown"),
+      );
+      expect(chown?.[0]).toBe("ssh");
+      expect(chown?.[1]).toEqual(
+        expect.arrayContaining([`${rutaRemota}:/destino`, "1000:1000"]),
+      );
+    });
+  });
+
   it("no toca un Volumen que ya tiene ficheros", async () => {
     mockReaddir.mockResolvedValue(["2026"]);
     mockListContainers.mockResolvedValue([{ Id: "previo123", Labels: {} }]);

@@ -89,6 +89,18 @@ vi.mock("@/lib/prisma", () => ({
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 
+const DESTINO_REMOTO = vi.hoisted(() => ({
+  servidorId: "srv-1",
+  reposDir: "/remoto/repos",
+}));
+vi.mock("@/lib/docker/destinoRemoto", () => ({
+  destinoDe: vi.fn(async () => DESTINO_REMOTO),
+}));
+vi.mock("@/lib/volumenes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/volumenes")>()),
+  estadoVolumenRemoto: vi.fn(),
+}));
+
 vi.mock("@/env", () => ({
   env: {
     REPOS_DIR: "/var/vicagr/repos",
@@ -107,6 +119,8 @@ vi.mock("@/env", () => ({
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { mkdir } from "node:fs/promises";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
+import { estadoVolumenRemoto } from "@/lib/volumenes";
 import { createCallerFactory, createContext } from "@/server/trpc";
 import { appRouter } from "@/server/routers/_app";
 
@@ -198,12 +212,36 @@ describe("volumenes.crear", () => {
     );
   });
 
-  // TODO(multiservidor PR 3): Volúmenes on a Servidor.
-  it("aún no admite Volúmenes en un Proyecto de un servidor remoto", async () => {
+  // The folder is created on the Servidor, by its SSH user, never on the Panel.
+  it("en un servidor remoto crea la carpeta del Volumen en el servidor", async () => {
     vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
       ...mockProyecto,
       servidorId: "srv-1",
     } as never);
+    vi.mocked(estadoVolumenRemoto).mockResolvedValue({ vacio: true, uid: 0 });
+    vi.mocked(prisma.volumen.create).mockResolvedValue(mockVolumen as never);
+
+    const ctx = await createContext();
+    await createCaller(ctx).volumenes.crear({
+      proyectoId: "p1",
+      nombre: "galeria",
+      rutaContenedor: "/app/public/galeria",
+    });
+
+    expect(estadoVolumenRemoto).toHaveBeenCalledWith(
+      DESTINO_REMOTO,
+      "/remoto/repos/acme/web-app/volumes/galeria",
+    );
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(prisma.volumen.create).toHaveBeenCalled();
+  });
+
+  it("en un servidor remoto rechaza un Volumen cuya carpeta pasa por un enlace", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...mockProyecto,
+      servidorId: "srv-1",
+    } as never);
+    vi.mocked(estadoVolumenRemoto).mockResolvedValue(null);
 
     const ctx = await createContext();
     await expect(
@@ -214,9 +252,26 @@ describe("volumenes.crear", () => {
       }),
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: expect.stringMatching(/servidor remoto/),
+      message: expect.stringMatching(/enlace simbólico/),
     });
-    expect(mkdir).not.toHaveBeenCalled();
+    expect(prisma.volumen.create).not.toHaveBeenCalled();
+  });
+
+  it("con el servidor sin conexión no crea el Volumen", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...mockProyecto,
+      servidorId: "srv-1",
+    } as never);
+    vi.mocked(destinoDe).mockRejectedValueOnce(new Error("ssh: timeout"));
+
+    const ctx = await createContext();
+    await expect(
+      createCaller(ctx).volumenes.crear({
+        proyectoId: "p1",
+        nombre: "galeria",
+        rutaContenedor: "/app/public/galeria",
+      }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(prisma.volumen.create).not.toHaveBeenCalled();
   });
 
