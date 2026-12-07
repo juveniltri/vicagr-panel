@@ -190,6 +190,34 @@ describe("aplicarRetencionProyectos", () => {
     expect(m.podar).not.toHaveBeenCalled();
   });
 
+  // TODO(multiservidor PR 5): detect it on its Servidor.
+  it("no detecta en el Panel un Proyecto de otro servidor ni purga sus copias", async () => {
+    m.listar.mockResolvedValue([
+      snap({ id: "y", proyectoId: "p2", fecha: dias(60) }),
+    ]);
+    m.findMany.mockResolvedValue([
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-1",
+        cliente: { slug: "uno" },
+      },
+    ]);
+    m.detectar.mockResolvedValue({
+      valida: true,
+      elementos: [],
+      noCopiados: [],
+    });
+
+    await aplicarRetencionProyectos(r);
+
+    expect(m.detectar).not.toHaveBeenCalled();
+    expect(m.olvidar).not.toHaveBeenCalledWith(
+      r,
+      expect.objectContaining({ ids: ["y"] }),
+    );
+  });
+
   it("un forget que falla no impide los demás, y al final se informa", async () => {
     m.listar.mockResolvedValue([
       snap({ id: "a", proyectoId: "p1" }),

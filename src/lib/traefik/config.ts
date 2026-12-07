@@ -253,13 +253,16 @@ export async function sincronizarTraefikCliente(
   if (!cliente) return;
   // A corrupt middlewares column throws: silently dropping it would publish
   // the route without its auth or IP allowlist.
-  const proyectos = cliente.proyectos.map((p) => ({
-    ...p,
-    rutas: p.rutas.map((r) => ({
-      ...r,
-      middlewares: middlewaresSchema.parse(r.middlewares),
-    })),
-  }));
+  // TODO(multiservidor PR 2b-2): a Servidor's Proyectos go to its own Traefik.
+  const proyectos = cliente.proyectos
+    .filter((p) => !p.servidorId)
+    .map((p) => ({
+      ...p,
+      rutas: p.rutas.map((r) => ({
+        ...r,
+        middlewares: middlewaresSchema.parse(r.middlewares),
+      })),
+    }));
 
   const cloudflare = await contextoCloudflare();
 

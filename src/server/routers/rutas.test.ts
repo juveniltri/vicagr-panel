@@ -123,6 +123,7 @@ function proyecto(
     tipo: string;
     puerto: number | null;
     clienteId: string;
+    servidorId: string | null;
   }> = {},
 ) {
   const p = { id, clienteId: "c1", tipo: "compose", puerto: 3000, ...extra };
@@ -161,6 +162,19 @@ describe("rutas.crear", () => {
       }),
     ]);
     expect(mockSincronizar).toHaveBeenCalledWith("c1");
+  });
+
+  // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
+  it("aún no admite rutas en un Proyecto de un servidor remoto", async () => {
+    proyecto("p1", { servidorId: "srv-1" });
+
+    await expect(
+      (await caller()).crear({ proyectoId: "p1", dominio: "app.example.com" }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: expect.stringMatching(/servidor remoto/),
+    });
+    expect(rutas).toEqual([]);
   });
 
   it("guarda path, Servicio, puerto y redirección www", async () => {

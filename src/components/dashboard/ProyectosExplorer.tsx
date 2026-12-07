@@ -1,5 +1,7 @@
 "use client";
 
+import type { ServidorElegible } from "./ProyectoForm";
+
 import { useMemo, useState } from "react";
 import type {
   ClienteConProyectos,
@@ -20,8 +22,10 @@ const FILTROS: Array<{ id: Filtro; etiqueta: string }> = [
 
 export function ProyectosExplorer({
   clientes,
+  servidores = [],
 }: {
   clientes: ClienteConProyectos[];
+  servidores?: ServidorElegible[];
 }) {
   const [consulta, setConsulta] = useState("");
   const [filtro, setFiltro] = useState<Filtro>("todos");
@@ -96,7 +100,7 @@ export function ProyectosExplorer({
       ) : (
         <div className="flex flex-col gap-5">
           {visibles.map((c) => (
-            <ClientSection key={c.id} cliente={c} />
+            <ClientSection key={c.id} cliente={c} servidores={servidores} />
           ))}
         </div>
       )}

@@ -94,11 +94,13 @@ export async function crearProyectoAction(
   buildCommand?: string,
   startCommand?: string,
   plantilla?: "wordpress",
+  servidorId?: string,
 ) {
   try {
     const api = await createServerCaller();
     await api.proyectos.crear({
       plantilla,
+      servidorId,
       clienteId,
       nombre,
       dominio,

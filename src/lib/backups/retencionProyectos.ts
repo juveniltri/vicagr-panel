@@ -90,10 +90,21 @@ export function planRetencion(
 export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
   const snaps = await listarSnapshotsProyectos(r);
   const proyectos = await prisma.proyecto.findMany({
-    select: { id: true, nombre: true, cliente: { select: { slug: true } } },
+    select: {
+      id: true,
+      nombre: true,
+      servidorId: true,
+      cliente: { select: { slug: true } },
+    },
   });
   const detectados = new Map<string, Set<string> | null>();
   for (const p of proyectos) {
+    // TODO(multiservidor PR 5): detect it on its Servidor. The Panel's Docker
+    // knows nothing of it: as an unknown detection, nothing of it is purged.
+    if (p.servidorId) {
+      detectados.set(p.id, null);
+      continue;
+    }
     const d = await detectarProyecto(p.cliente.slug, p.nombre);
     detectados.set(
       p.id,

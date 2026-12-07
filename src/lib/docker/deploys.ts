@@ -1,3 +1,5 @@
+import { destinoDe } from "./destinoRemoto";
+import type { Destino } from "@/lib/destino";
 import {
   clearDeployEmitter,
   getOrCreateDeployEmitter,
@@ -45,9 +47,9 @@ export async function limpiarDeploysHuerfanos(
     include: { cliente: true },
   });
   for (const p of bloqueados) {
-    const estado = await estadoContenedores(p.cliente.slug, p.nombre).catch(
-      () => "error" as const,
-    );
+    const estado = await destinoDe(p)
+      .then((destino) => estadoContenedores(p.cliente.slug, p.nombre, destino))
+      .catch(() => "error" as const);
     await prisma.proyecto.update({ where: { id: p.id }, data: { estado } });
   }
   return bloqueados.length;
@@ -75,6 +77,7 @@ export async function ejecutarDeploy(params: {
   serviciosConRuta?: string[];
   limites?: { memoriaMb: number; cpus: number };
   timeoutMinutos?: number;
+  destino?: Destino;
 }): Promise<{
   resultado: ResultadoDeploy;
   output: string;

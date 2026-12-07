@@ -14,7 +14,14 @@ export default async function ProyectosPage() {
   if (!session) redirect("/login");
 
   const api = await createServerCaller();
-  const clientes = await api.proyectos.listar();
+  const [clientes, todosServidores] = await Promise.all([
+    api.proyectos.listar(),
+    api.servidores.listar(),
+  ]);
+  // A Servidor not yet prepared has no Traefik nor network to deploy into.
+  const servidores = todosServidores
+    .filter((s) => s.preparadoEn)
+    .map((s) => ({ id: s.id, nombre: s.nombre }));
   const hayDeployEnCurso = clientes.some((c) =>
     c.proyectos.some((p) => p.estado === "deploying"),
   );
@@ -36,7 +43,7 @@ export default async function ProyectosPage() {
           </p>
         </div>
       ) : (
-        <ProyectosExplorer clientes={clientes} />
+        <ProyectosExplorer clientes={clientes} servidores={servidores} />
       )}
     </div>
   );

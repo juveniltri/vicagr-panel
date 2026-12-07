@@ -198,6 +198,28 @@ describe("volumenes.crear", () => {
     );
   });
 
+  // TODO(multiservidor PR 3): Volúmenes on a Servidor.
+  it("aún no admite Volúmenes en un Proyecto de un servidor remoto", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...mockProyecto,
+      servidorId: "srv-1",
+    } as never);
+
+    const ctx = await createContext();
+    await expect(
+      createCaller(ctx).volumenes.crear({
+        proyectoId: "p1",
+        nombre: "galeria",
+        rutaContenedor: "/app/public/galeria",
+      }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: expect.stringMatching(/servidor remoto/),
+    });
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(prisma.volumen.create).not.toHaveBeenCalled();
+  });
+
   it("lanza NOT_FOUND si el proyecto no existe", async () => {
     vi.mocked(prisma.proyecto.findUnique).mockResolvedValue(null as never);
 

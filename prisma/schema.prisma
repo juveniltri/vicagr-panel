@@ -77,6 +77,7 @@ model Servidor {
   contenedores     Int?
   // When «Preparar servidor» last left its Traefik running.
   preparadoEn      DateTime?
+  proyectos        Proyecto[]
   creadoEn         DateTime   @default(now())
   actualizadoEn    DateTime   @updatedAt
 }
@@ -101,6 +102,10 @@ model Proyecto {
   buildCommand          String?
   startCommand          String?
   composeContent        String?           @db.Text
+  // null = the Panel's own machine. Chosen at creation; changing it is the
+  // «mover» flow (multiservidor PR 6).
+  servidorId            String?
+  servidor              Servidor?         @relation(fields: [servidorId], references: [id], onDelete: Restrict)
   backupsHabilitados    Boolean           @default(true)
   // Applied to the composes the Panel generates; a compose Proyecto sets its own.
   limiteMemoriaMb       Int               @default(1024)

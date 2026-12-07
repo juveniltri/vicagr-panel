@@ -1,9 +1,22 @@
 import type Docker from "dockerode";
 import type { Proceso } from "@/lib/backups/procesos";
 
+export type FicherosDestino = {
+  // Creates the folders; modo applies when the file is created.
+  escribir(
+    ruta: string,
+    contenido: string,
+    opciones?: { modo?: number },
+  ): Promise<void>;
+  // null when it does not exist.
+  leer(ruta: string): Promise<string | null>;
+  // Recursive, and not an error when it is already gone.
+  borrar(ruta: string): Promise<void>;
+};
+
 // The machine a Proyecto runs on: the Panel's own (local) or a Servidor
-// reached over SSH. Everything that touches Docker or runs a command on that
-// machine goes through it.
+// reached over SSH. Everything that touches Docker, runs a command or writes
+// a file on that machine goes through it.
 export type Destino = {
   // null = the Panel's own machine
   servidorId: string | null;
@@ -11,4 +24,7 @@ export type Destino = {
   docker: Docker;
   // A command meant to run on the Destino, as the Panel launches it.
   proceso(p: Proceso): Proceso;
+  // Where the Proyectos' repos and generated files live on that machine.
+  reposDir: string;
+  ficheros: FicherosDestino;
 };
