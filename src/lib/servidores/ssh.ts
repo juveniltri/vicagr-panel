@@ -54,6 +54,7 @@ export function configSsh(
     "  ControlMaster auto",
     `  ControlPath ${dir}/${alias}.ctl`,
     "  ControlPersist 600",
+    "  StreamLocalBindUnlink yes",
     "  ConnectTimeout 10",
     "  ServerAliveInterval 15",
     "  ServerAliveCountMax 3",
@@ -107,6 +108,30 @@ export function procesoRemoto(config: string, id: string, p: Proceso): Proceso {
       aliasServidor(id),
       "--",
       palabras.map(citarSh).join(" "),
+    ],
+  };
+}
+
+export const socketDocker = (id: string, dir: string) =>
+  `${dir}/${aliasServidor(id)}.docker.sock`;
+
+// Added to the running master connection: dockerode then talks to the
+// Servidor's daemon through a local socket, as it does with the local one.
+export function procesoReenvioDocker(
+  config: string,
+  id: string,
+  dir: string,
+): Proceso {
+  return {
+    comando: "ssh",
+    args: [
+      "-F",
+      config,
+      "-O",
+      "forward",
+      "-L",
+      `${socketDocker(id, dir)}:/var/run/docker.sock`,
+      aliasServidor(id),
     ],
   };
 }
