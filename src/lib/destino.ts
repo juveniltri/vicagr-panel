@@ -10,6 +10,8 @@ export type FicherosDestino = {
   ): Promise<void>;
   // null when it does not exist.
   leer(ruta: string): Promise<string | null>;
+  // Names in the folder; empty when it does not exist.
+  listar(carpeta: string): Promise<string[]>;
   // Recursive, and not an error when it is already gone.
   borrar(ruta: string): Promise<void>;
 };

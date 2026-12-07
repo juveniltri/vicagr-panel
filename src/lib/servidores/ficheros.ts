@@ -71,6 +71,10 @@ export function ficherosPorSsh(remoto: Remoto, raiz = "/var/vicagr") {
       const salida = await sh('[ -e "$1" ] && echo si || echo no', ruta);
       return salida.trim() === "si";
     },
+    async listar(carpeta: string): Promise<string[]> {
+      const salida = await sh('[ -d "$1" ] || exit 0; ls -A "$1"', carpeta);
+      return salida.split("\n").filter(Boolean);
+    },
     async borrar(ruta: string): Promise<void> {
       await sh('rm -rf -- "$1"', ruta);
     },

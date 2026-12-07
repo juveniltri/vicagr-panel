@@ -38,7 +38,7 @@ import { asegurarRedCliente, eliminarRedCliente } from "@/lib/docker/networks";
 import { sincronizarTraefikCliente } from "@/lib/traefik/config";
 import { protectedProcedure, router } from "@/server/trpc";
 import { comprobarRutaDisponible, dominioSchema } from "./rutas";
-import { leerCertificados } from "@/lib/ssl/acme";
+import { certificadosDelServidor } from "@/lib/ssl/acme";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { ultimasLineas } from "@/lib/deploy-stream";
 import { logger } from "@/lib/logger";
@@ -72,7 +72,7 @@ const proyectoInput = z.object({
 // TODO(multiservidor PR 2c): Proyectos with a repository on a Servidor.
 function rechazarSiNoCabeEnServidor(
   servidorId: string | null | undefined,
-  datos: { repositorioUrl?: string; tipo?: string; dominio?: string },
+  datos: { repositorioUrl?: string; tipo?: string },
 ) {
   if (!servidorId) return;
   if (
@@ -84,13 +84,6 @@ function rechazarSiNoCabeEnServidor(
       code: "BAD_REQUEST",
       message:
         "En un servidor remoto, de momento, solo se despliegan Proyectos de compose pegado o de imagen, sin repositorio",
-    });
-  // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
-  if (datos.dominio)
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message:
-        "Los dominios de un Proyecto en un servidor remoto llegarán en una próxima versión",
     });
 }
 
@@ -340,13 +333,12 @@ async function rutasSinServicio() {
     where: {
       estado: "running",
       rutas: { some: { servicio: { not: null } } },
-      // TODO(multiservidor PR 2b-2): a Servidor's routes, read from its Docker.
-      servidorId: null,
     },
     orderBy: { nombre: "asc" },
     select: {
       id: true,
       nombre: true,
+      servidorId: true,
       cliente: { select: { nombre: true, slug: true } },
       rutas: {
         where: { servicio: { not: null } },
@@ -358,9 +350,9 @@ async function rutasSinServicio() {
   const porProyecto = await Promise.all(
     proyectos.map(async (p) => {
       // Without Docker there's nothing to compare against: no warning.
-      const servicios = await listarServicios(p.cliente.slug, p.nombre).catch(
-        () => null,
-      );
+      const servicios = await destinoDe(p)
+        .then((destino) => listarServicios(p.cliente.slug, p.nombre, destino))
+        .catch(() => null);
       if (!servicios) return [];
       const enMarcha = new Set(
         servicios.filter((s) => s.estado === "running").map((s) => s.servicio),
@@ -388,7 +380,9 @@ export const proyectosRouter = router({
   obtener: protectedProcedure.input(idInput).query(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     const dominio = dominioPrincipal(proyecto);
-    const cert = dominio ? (await leerCertificados())[dominio] : undefined;
+    const cert = dominio
+      ? (await certificadosDelServidor(proyecto.servidorId ?? null))[dominio]
+      : undefined;
     const conSecretoPropio = await prisma.proyecto.count({
       where: { id: proyecto.id, secretoWebhookCifrado: { not: null } },
     });
@@ -696,7 +690,12 @@ export const proyectosRouter = router({
       await prisma.proyecto.delete({ where: { id: input.id } });
       await borrarFicherosProyecto(slug, proyecto.nombre, borrarDatos, destino);
       if (proyecto.rutas.length > 0)
-        await sincronizarTraefikCliente(proyecto.clienteId);
+        await sincronizarTraefikCliente(
+          proyecto.clienteId,
+          ...(proyecto.servidorId
+            ? [{ servidores: [proyecto.servidorId] }]
+            : []),
+        );
       // The Cliente's network lives on each machine that runs its Proyectos.
       const restantes = await prisma.proyecto.count({
         where: {
@@ -993,7 +992,7 @@ export const proyectosRouter = router({
   }),
 
   listar: protectedProcedure.query(async () => {
-    const [clientes, certificados] = await Promise.all([
+    const [clientes, certificadosLocales] = await Promise.all([
       prisma.cliente.findMany({
         include: {
           proyectos: {
@@ -1015,7 +1014,27 @@ export const proyectosRouter = router({
         },
         orderBy: { nombre: "asc" },
       }),
-      leerCertificados(),
+      certificadosDelServidor(null),
+    ]);
+    // One read per Servidor, in parallel: one that does not answer only
+    // leaves its own domains without a certificate.
+    const remotos = [
+      ...new Set(
+        clientes.flatMap((c) =>
+          c.proyectos.flatMap((p) => (p.servidorId ? [p.servidorId] : [])),
+        ),
+      ),
+    ];
+    const certificadosPorServidor = new Map<
+      string | null,
+      Awaited<ReturnType<typeof certificadosDelServidor>>
+    >([
+      [null, certificadosLocales],
+      ...(await Promise.all(
+        remotos.map(
+          async (id) => [id, await certificadosDelServidor(id)] as const,
+        ),
+      )),
     ]);
 
     const result = await Promise.all(
@@ -1026,7 +1045,9 @@ export const proyectosRouter = router({
         proyectos: await Promise.all(
           cliente.proyectos.map(async (p) => {
             const dominio = dominioPrincipal(p);
-            const cert = dominio ? certificados[dominio] : undefined;
+            const cert = dominio
+              ? certificadosPorServidor.get(p.servidorId ?? null)?.[dominio]
+              : undefined;
             const ssl = dominio
               ? { activo: !!cert, caducaEn: cert?.caducaEn ?? null }
               : null;

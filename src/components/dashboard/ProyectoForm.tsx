@@ -141,7 +141,7 @@ export function ProyectoFormModal({
     e.preventDefault();
     setLoading(true);
     setError(null);
-    const dominioFinal = remoto ? undefined : dominio.trim() || undefined;
+    const dominioFinal = dominio.trim() || undefined;
     const puertoFinal = puerto.trim() ? parseInt(puerto, 10) : undefined;
     const repoFinal =
       usaRepo || repoOpcional ? repositorioUrl.trim() || undefined : undefined;
@@ -270,8 +270,8 @@ export function ProyectoFormModal({
               {remoto && (
                 <p className="font-body text-[11px] text-text-muted">
                   De momento, en otro servidor solo se despliega un compose
-                  escrito en el editor o una imagen, sin dominio ni Volúmenes.
-                  El servidor no se puede cambiar después.
+                  escrito en el editor o una imagen, sin Volúmenes. El servidor
+                  no se puede cambiar después.
                 </p>
               )}
             </div>
@@ -412,7 +412,7 @@ export function ProyectoFormModal({
             </div>
           )}
 
-          {!isEdit && !remoto && (
+          {!isEdit && (
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="dominio"

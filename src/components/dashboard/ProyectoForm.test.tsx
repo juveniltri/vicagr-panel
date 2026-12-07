@@ -518,7 +518,9 @@ describe("ProyectoFormModal — servidor", () => {
     elegirServidor(/vps-prod/);
 
     expect(screen.queryByLabelText(/repositorio/i)).toBeNull();
-    expect(screen.queryByLabelText(/dominio/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/dominio/i), {
+      target: { value: "app.example.com" },
+    });
     fireEvent.click(screen.getByLabelText("Tipo"));
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Docker Compose",
@@ -527,6 +529,7 @@ describe("ProyectoFormModal — servidor", () => {
     fireEvent.click(screen.getByRole("option", { name: "Docker Compose" }));
 
     const args = await crear();
+    expect(args[2]).toBe("app.example.com");
     expect(args[3]).toBeUndefined();
     expect(args.at(-1)).toBe("srv-1");
   });

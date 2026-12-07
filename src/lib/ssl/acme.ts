@@ -1,6 +1,8 @@
 import { X509Certificate } from "node:crypto";
 import { z } from "zod";
 import { env } from "@/env";
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { leerFicheroTraefik } from "@/lib/docker/traefik";
 
 const acmeSchema = z.record(
@@ -35,22 +37,33 @@ function fechaCaducidad(certificadoBase64: string | undefined): string | null {
 // acme.json comes through `docker exec`, so every page that shows certificates
 // shares one in-flight read and reuses it for a minute. Failures are not cached
 // so a Traefik restart recovers on the next request.
+// One cache per Traefik: the Panel's (null) and each Servidor's.
 const CACHE_MS = 60_000;
-let cache: { contenido: string; expira: number } | null = null;
-let enCurso: Promise<string> | null = null;
+const caches = new Map<string | null, { contenido: string; expira: number }>();
+const enCurso = new Map<string | null, Promise<string>>();
 
-function leerAcme(): Promise<string> {
+function leerAcme(destino?: Destino): Promise<string> {
+  const clave = destino?.servidorId ?? null;
+  const cache = caches.get(clave);
   if (cache && cache.expira > Date.now())
     return Promise.resolve(cache.contenido);
-  enCurso ??= leerFicheroTraefik(env.ACME_JSON_PATH)
-    .then((contenido) => {
-      cache = { contenido, expira: Date.now() + CACHE_MS };
-      return contenido;
-    })
-    .finally(() => {
-      enCurso = null;
-    });
-  return enCurso;
+  let lectura = enCurso.get(clave);
+  if (!lectura) {
+    lectura = (
+      destino
+        ? leerFicheroTraefik(env.ACME_JSON_PATH, destino)
+        : leerFicheroTraefik(env.ACME_JSON_PATH)
+    )
+      .then((contenido) => {
+        caches.set(clave, { contenido, expira: Date.now() + CACHE_MS });
+        return contenido;
+      })
+      .finally(() => {
+        enCurso.delete(clave);
+      });
+    enCurso.set(clave, lectura);
+  }
+  return lectura;
 }
 
 export async function estadoCertificados(): Promise<"ok" | "error"> {
@@ -64,11 +77,11 @@ export async function estadoCertificados(): Promise<"ok" | "error"> {
   }
 }
 
-export async function leerCertificados(): Promise<
-  Record<string, { caducaEn: string | null }>
-> {
+export async function leerCertificados(
+  destino?: Destino,
+): Promise<Record<string, { caducaEn: string | null }>> {
   try {
-    const content = await leerAcme();
+    const content = await leerAcme(destino);
     const parsed = acmeSchema.safeParse(JSON.parse(content));
     if (!parsed.success) return {};
 
@@ -82,6 +95,19 @@ export async function leerCertificados(): Promise<
       }
     }
     return resultado;
+  } catch {
+    return {};
+  }
+}
+
+// A Servidor that does not answer shows its domains without a certificate
+// instead of breaking the page.
+export async function certificadosDelServidor(
+  servidorId: string | null,
+): Promise<Record<string, { caducaEn: string | null }>> {
+  if (!servidorId) return leerCertificados();
+  try {
+    return await leerCertificados(await destinoDe({ servidorId }));
   } catch {
     return {};
   }

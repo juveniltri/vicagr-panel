@@ -9,7 +9,7 @@ import {
   middlewaresEntradaSchema,
   middlewaresSchema,
 } from "@/lib/schemas/middlewares";
-import { leerCertificados } from "@/lib/ssl/acme";
+import { certificadosDelServidor } from "@/lib/ssl/acme";
 import {
   contextoCloudflare,
   generarConfigProyecto,
@@ -198,7 +198,7 @@ export const rutasRouter = router({
           where: { proyectoId: proyecto.id },
           orderBy: { creadoEn: "asc" },
         }),
-        leerCertificados(),
+        certificadosDelServidor(proyecto.servidorId ?? null),
         contextoCloudflare(),
       ]);
       const rutas = filas.map((r) => ({
@@ -294,13 +294,6 @@ export const rutasRouter = router({
     .input(conWwwCoherente(rutaInput.extend({ proyectoId: z.string() })))
     .mutation(async ({ input }) => {
       const proyecto = await findProyectoOrThrow(input.proyectoId);
-      // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
-      if (proyecto.servidorId)
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message:
-            "Los dominios de un Proyecto en un servidor remoto llegarán en una próxima versión",
-        });
       const total = await prisma.rutaProyecto.count({
         where: { proyectoId: proyecto.id },
       });

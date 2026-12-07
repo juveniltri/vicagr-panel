@@ -5,9 +5,12 @@ import {
   conectarTraefikARed,
   desconectarTraefikDeRed,
 } from "@/lib/docker/traefik";
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { asegurarRedCliente } from "@/lib/docker/networks";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
+import { RUTAS_SERVIDOR } from "@/lib/servidores/preparar";
 import { type Middlewares, middlewaresSchema } from "@/lib/schemas/middlewares";
 import {
   CONFIG_PROXY_POR_DEFECTO,
@@ -241,36 +244,118 @@ export async function contextoCloudflare(): Promise<ContextoCloudflare> {
   };
 }
 
-export async function sincronizarTraefikCliente(
-  clienteId: string,
-): Promise<void> {
+// The dynamic folder of a Traefik: the Panel's, on its own disk, or a
+// Servidor's, over SSH.
+type CarpetaTraefik = {
+  listar(): Promise<string[]>;
+  leer(fichero: string): Promise<string>;
+  escribir(fichero: string, contenido: string): Promise<void>;
+  borrar(fichero: string): Promise<void>;
+};
+
+const ruta = (fichero: string) => `${env.TRAEFIK_DYNAMIC_DIR}/${fichero}`;
+
+const carpetaLocal: CarpetaTraefik = {
+  async listar() {
+    await mkdir(env.TRAEFIK_DYNAMIC_DIR, { recursive: true });
+    return readdir(env.TRAEFIK_DYNAMIC_DIR);
+  },
+  leer: (fichero) => readFile(ruta(fichero), "utf-8"),
+  escribir: (fichero, contenido) =>
+    writeFile(ruta(fichero), contenido, "utf-8"),
+  borrar: (fichero) => rm(ruta(fichero), { force: true }),
+};
+
+function carpetaRemota({ ficheros }: Destino): CarpetaTraefik {
+  const dir = RUTAS_SERVIDOR.dinamica;
+  return {
+    listar: () => ficheros.listar(dir),
+    leer: async (fichero) => (await ficheros.leer(`${dir}/${fichero}`)) ?? "",
+    escribir: (fichero, contenido) =>
+      ficheros.escribir(`${dir}/${fichero}`, contenido),
+    borrar: (fichero) => ficheros.borrar(`${dir}/${fichero}`),
+  };
+}
+
+type ProyectoTraefik = { id: string; nombre: string; rutas: RutaTraefik[] };
+
+async function cargarCliente(clienteId: string) {
   const cliente = await prisma.cliente.findUnique({
     where: { id: clienteId },
     include: {
       proyectos: { include: { rutas: { orderBy: { creadoEn: "asc" } } } },
     },
   });
-  if (!cliente) return;
+  if (!cliente) return null;
   // A corrupt middlewares column throws: silently dropping it would publish
   // the route without its auth or IP allowlist.
-  // TODO(multiservidor PR 2b-2): a Servidor's Proyectos go to its own Traefik.
-  const proyectos = cliente.proyectos
-    .filter((p) => !p.servidorId)
-    .map((p) => ({
-      ...p,
-      rutas: p.rutas.map((r) => ({
-        ...r,
-        middlewares: middlewaresSchema.parse(r.middlewares),
-      })),
-    }));
+  const proyectos = cliente.proyectos.map((p) => ({
+    ...p,
+    rutas: p.rutas.map((r) => ({
+      ...r,
+      middlewares: middlewaresSchema.parse(r.middlewares),
+    })),
+  }));
+  return {
+    slug: cliente.slug,
+    proyectos,
+    de: (servidorId: string | null) =>
+      proyectos.filter((p) => (p.servidorId ?? null) === servidorId),
+  };
+}
 
+export async function sincronizarTraefikCliente(
+  clienteId: string,
+  // Servidores the Cliente may have just left (a Proyecto deleted there):
+  // their files go too.
+  opciones: { servidores?: string[] } = {},
+): Promise<void> {
+  const cliente = await cargarCliente(clienteId);
+  if (!cliente) return;
+  const { proyectos, de } = cliente;
   const cloudflare = await contextoCloudflare();
 
+  await sincronizarLocal(cliente.slug, de(null), cloudflare);
+
+  // A Servidor that does not answer must not hold back the others; the first
+  // error is reported once all have been tried.
+  const servidores = new Set([
+    ...proyectos.flatMap((p) => (p.servidorId ? [p.servidorId] : [])),
+    ...(opciones.servidores ?? []),
+  ]);
+  const errores: unknown[] = [];
+  for (const servidorId of servidores) {
+    try {
+      const destino = await destinoDe({ servidorId });
+      const ficheros = await escribirFicherosCliente(
+        carpetaRemota(destino),
+        { slug: cliente.slug, proyectos: de(servidorId) },
+        cloudflare,
+      );
+      if (ficheros.escritos > 0) {
+        await asegurarRedCliente(cliente.slug, destino);
+        await conectarTraefikARed(cliente.slug, destino);
+      } else if (ficheros.anteriores > 0)
+        await desconectarTraefikDeRed(cliente.slug, destino);
+    } catch (err) {
+      errores.push(err);
+    }
+  }
+  if (errores.length > 0) throw errores[0];
+}
+
+async function sincronizarLocal(
+  slug: string,
+  proyectos: ProyectoTraefik[],
+  cloudflare: ContextoCloudflare,
+): Promise<void> {
   let ficheros: { anteriores: number; escritos: number };
   try {
     ficheros = await escribirFicherosCliente(
-      { slug: cliente.slug, proyectos },
+      carpetaLocal,
+      { slug, proyectos },
       cloudflare,
+      { legado: true },
     );
   } catch (err) {
     if (env.NODE_ENV === "production") throw err;
@@ -282,28 +367,26 @@ export async function sincronizarTraefikCliente(
   }
 
   if (ficheros.escritos > 0) {
-    await asegurarRedCliente(cliente.slug);
-    await conectarTraefikARed(cliente.slug);
-  } else if (ficheros.anteriores > 0)
-    await desconectarTraefikDeRed(cliente.slug);
+    await asegurarRedCliente(slug);
+    await conectarTraefikARed(slug);
+  } else if (ficheros.anteriores > 0) await desconectarTraefikDeRed(slug);
 }
 
 async function escribirFicherosCliente(
-  cliente: {
-    slug: string;
-    proyectos: { id: string; nombre: string; rutas: RutaTraefik[] }[];
-  },
+  carpeta: CarpetaTraefik,
+  cliente: { slug: string; proyectos: ProyectoTraefik[] },
   cloudflare: ContextoCloudflare,
+  { legado = false } = {},
 ): Promise<{ anteriores: number; escritos: number }> {
-  await mkdir(env.TRAEFIK_DYNAMIC_DIR, { recursive: true });
-  const nombres = await readdir(env.TRAEFIK_DYNAMIC_DIR);
+  const nombres = await carpeta.listar();
   // "_" isn't allowed in slugs or Proyecto names, so the prefix is unambiguous.
-  const anteriores = (await leerGenerados(nombres)).filter((f) =>
-    f.startsWith(`${cliente.slug}_`),
+  const anteriores = await leerGenerados(
+    carpeta,
+    nombres.filter((f) => f.startsWith(`${cliente.slug}_`)),
   );
   const escritos = new Set<string>();
   for (const proyecto of cliente.proyectos) {
-    await borrarLegado(nombres, cliente.slug, proyecto.nombre);
+    if (legado) await borrarLegado(nombres, cliente.slug, proyecto.nombre);
     const yaml = generarConfigProyecto({
       proyectoId: proyecto.id,
       clienteSlug: cliente.slug,
@@ -313,23 +396,30 @@ async function escribirFicherosCliente(
     });
     if (!yaml) continue;
     const fichero = `${cliente.slug}_${proyecto.nombre}.yml`;
-    await writeFile(ruta(fichero), yaml, "utf-8");
+    await carpeta.escribir(fichero, yaml);
     escritos.add(fichero);
   }
   for (const fichero of anteriores)
-    if (!escritos.has(fichero)) await borrar(fichero);
+    if (!escritos.has(fichero)) await carpeta.borrar(fichero);
   return { anteriores: anteriores.length, escritos: escritos.size };
 }
 
-// Runs at startup: the disk always ends up matching the DB (migration from the
-// old file names, restored backups, hand edits).
+// Runs at startup: the Panel's disk always ends up matching the DB (migration
+// from the old file names, restored backups, hand edits). The Servidores are
+// left alone: one that does not answer must not delay the start.
 export async function regenerarConfigTraefik(): Promise<void> {
   const clientes = await prisma.cliente.findMany({
     select: { id: true, slug: true },
   });
   for (const cliente of clientes) {
     try {
-      await sincronizarTraefikCliente(cliente.id);
+      const cargado = await cargarCliente(cliente.id);
+      if (cargado)
+        await sincronizarLocal(
+          cargado.slug,
+          cargado.de(null),
+          await contextoCloudflare(),
+        );
     } catch (err) {
       log.error(
         { err, clienteId: cliente.id },
@@ -338,14 +428,10 @@ export async function regenerarConfigTraefik(): Promise<void> {
     }
   }
   const slugs = new Set(clientes.map((c) => c.slug));
-  const nombres = await readdir(env.TRAEFIK_DYNAMIC_DIR);
-  for (const fichero of await leerGenerados(nombres))
-    if (!slugs.has(fichero.split("_")[0])) await borrar(fichero);
+  const nombres = await carpetaLocal.listar();
+  for (const fichero of await leerGenerados(carpetaLocal, nombres))
+    if (!slugs.has(fichero.split("_")[0])) await carpetaLocal.borrar(fichero);
 }
-
-const ruta = (fichero: string) => `${env.TRAEFIK_DYNAMIC_DIR}/${fichero}`;
-
-const borrar = (fichero: string) => rm(ruta(fichero), { force: true });
 
 // Before 2.3.0 files were "<proyecto>.yml" with no header; delete one only if it
 // points at this Proyecto's alias, so a hand-written file with that name survives.
@@ -356,16 +442,19 @@ async function borrarLegado(
 ): Promise<void> {
   const fichero = `${proyectoNombre}.yml`;
   if (!nombres.includes(fichero)) return;
-  const contenido = await readFile(ruta(fichero), "utf-8");
+  const contenido = await carpetaLocal.leer(fichero);
   if (contenido.includes(`"http://${clienteSlug}-${proyectoNombre}:`))
-    await borrar(fichero);
+    await carpetaLocal.borrar(fichero);
 }
 
-async function leerGenerados(nombres: string[]): Promise<string[]> {
+async function leerGenerados(
+  carpeta: CarpetaTraefik,
+  nombres: string[],
+): Promise<string[]> {
   const generados: string[] = [];
   for (const nombre of nombres) {
     if (!nombre.endsWith(".yml")) continue;
-    const contenido = await readFile(ruta(nombre), "utf-8");
+    const contenido = await carpeta.leer(nombre);
     if (CABECERAS_GENERADO.some((c) => contenido.startsWith(`${c} `)))
       generados.push(nombre);
   }
