@@ -100,7 +100,12 @@ vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 const { mockLeerCertificados } = vi.hoisted(() => ({
   mockLeerCertificados: vi.fn().mockResolvedValue({}),
 }));
-vi.mock("@/lib/ssl/acme", () => ({ leerCertificados: mockLeerCertificados }));
+vi.mock("@/lib/ssl/acme", () => ({
+  leerCertificados: mockLeerCertificados,
+  certificadosDelServidor: vi.fn((id: string | null) =>
+    mockLeerCertificados(id),
+  ),
+}));
 
 vi.mock("@/env", () => ({
   env: { PANEL_DOMAIN: "panel.vicagr.com", NODE_ENV: "test" },
@@ -164,17 +169,23 @@ describe("rutas.crear", () => {
     expect(mockSincronizar).toHaveBeenCalledWith("c1");
   });
 
-  // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
-  it("aún no admite rutas en un Proyecto de un servidor remoto", async () => {
+  it("en un Proyecto de un servidor remoto guarda la ruta y sincroniza el Traefik del Cliente", async () => {
     proyecto("p1", { servidorId: "srv-1" });
 
-    await expect(
-      (await caller()).crear({ proyectoId: "p1", dominio: "app.example.com" }),
-    ).rejects.toMatchObject({
-      code: "BAD_REQUEST",
-      message: expect.stringMatching(/servidor remoto/),
-    });
-    expect(rutas).toEqual([]);
+    await (
+      await caller()
+    ).crear({ proyectoId: "p1", dominio: "app.example.com" });
+
+    expect(rutas).toHaveLength(1);
+    expect(mockSincronizar).toHaveBeenCalledWith("c1");
+  });
+
+  it("lista los certificados del servidor del Proyecto", async () => {
+    proyecto("p1", { servidorId: "srv-1" });
+
+    await (await caller()).listar({ proyectoId: "p1" });
+
+    expect(mockLeerCertificados).toHaveBeenCalledWith("srv-1");
   });
 
   it("guarda path, Servicio, puerto y redirección www", async () => {

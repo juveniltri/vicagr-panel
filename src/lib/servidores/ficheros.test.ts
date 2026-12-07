@@ -38,6 +38,7 @@ describe("ficherosPorSsh: rutas", () => {
     );
     await expect(ficheros.leer(ruta)).rejects.toThrow(/Ruta no permitida/);
     await expect(ficheros.existe(ruta)).rejects.toThrow(/Ruta no permitida/);
+    await expect(ficheros.listar(ruta)).rejects.toThrow(/Ruta no permitida/);
   });
 });
 
@@ -98,6 +99,18 @@ describe.skipIf(!conSh)("ficherosPorSsh", () => {
     expect(await ficheros.existe(carpeta)).toBe(true);
     await ficheros.borrar(carpeta);
     expect(await ficheros.existe(carpeta)).toBe(false);
+  });
+
+  it("lista los nombres de una carpeta, y nada si no existe", async () => {
+    const carpeta = `${raiz}/traefik/dynamic`;
+    await ficheros.escribir(`${carpeta}/acme_web.yml`, "a");
+    await ficheros.escribir(`${carpeta}/_proxy.yml`, "b");
+
+    expect((await ficheros.listar(carpeta)).sort()).toEqual([
+      "_proxy.yml",
+      "acme_web.yml",
+    ]);
+    expect(await ficheros.listar(`${raiz}/no-existe`)).toEqual([]);
   });
 
   it("borrar lo que ya no existe no es un error", async () => {

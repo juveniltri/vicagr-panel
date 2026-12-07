@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { env } from "@/env";
 import type { Destino, FicherosDestino } from "@/lib/destino";
@@ -15,6 +15,10 @@ const ficherosLocales: FicherosDestino = {
   leer: (ruta) =>
     readFile(ruta, "utf-8").catch((err: NodeJS.ErrnoException) =>
       err.code === "ENOENT" ? null : Promise.reject(err),
+    ),
+  listar: (carpeta) =>
+    readdir(carpeta).catch((err: NodeJS.ErrnoException) =>
+      err.code === "ENOENT" ? [] : Promise.reject(err),
     ),
   borrar: (ruta) => rm(ruta, { recursive: true, force: true }),
 };

@@ -16,6 +16,7 @@ export const RUTAS_SERVIDOR = {
   compose: "/var/vicagr/traefik/compose.yml",
   estatico: "/var/vicagr/traefik/static/traefik.yml",
   tokenCloudflare: "/var/vicagr/traefik/static/cf-token",
+  dinamica: "/var/vicagr/traefik/dynamic",
   tls: "/var/vicagr/traefik/dynamic/_proxy.yml",
 };
 

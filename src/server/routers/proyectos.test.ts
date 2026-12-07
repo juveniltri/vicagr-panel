@@ -103,9 +103,13 @@ vi.mock("@/lib/docker/traefik", () => ({
   desconectarTraefikDeRed: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("@/lib/ssl/acme", () => ({
-  leerCertificados: vi.fn().mockResolvedValue({}),
-}));
+vi.mock("@/lib/ssl/acme", () => {
+  const leerCertificados = vi.fn().mockResolvedValue({});
+  return {
+    leerCertificados,
+    certificadosDelServidor: vi.fn(() => leerCertificados()),
+  };
+});
 
 vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn() }));
 
@@ -171,7 +175,7 @@ import { desconectarTraefikDeRed } from "@/lib/docker/traefik";
 import { readFile } from "node:fs/promises";
 import { asegurarRedCliente, eliminarRedCliente } from "@/lib/docker/networks";
 import { cifrar, descifrar } from "@/lib/crypto";
-import { leerCertificados } from "@/lib/ssl/acme";
+import { certificadosDelServidor, leerCertificados } from "@/lib/ssl/acme";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { hayOperacionEnCurso, OperacionEnCurso } from "@/lib/backups/operacion";
 import { iniciarPurgaProyecto } from "@/lib/backups/retencionProyectos";
@@ -3830,7 +3834,6 @@ describe("proyectos — Proyectos en un servidor remoto", () => {
       ["con repositorio", { repositorioUrl: "https://github.com/o/r" }],
       ["de tipo Dockerfile", { tipo: "dockerfile" as const }],
       ["de tipo Node.js", { tipo: "nodejs" as const }],
-      ["con dominio", { dominio: "app.example.com" }],
     ])("aún no admite un Proyecto %s", async (_caso, extra) => {
       await expect(
         createCaller(await createContext()).proyectos.crear({
@@ -3844,6 +3847,136 @@ describe("proyectos — Proyectos en un servidor remoto", () => {
         message: expect.stringMatching(/servidor remoto/),
       });
       expect(prisma.proyecto.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("dominios", () => {
+    it("crear con dominio guarda la ruta y sincroniza el Traefik", async () => {
+      vi.mocked(prisma.servidor.findUnique).mockResolvedValue({
+        id: "srv-1",
+      } as never);
+      vi.mocked(prisma.proyecto.create).mockResolvedValue({
+        ...remoto,
+        clienteId: "c1",
+        cliente: { slug: "cliente-uno" },
+      } as never);
+
+      await createCaller(await createContext()).proyectos.crear({
+        clienteId: "c1",
+        nombre: "web",
+        servidorId: "srv-1",
+        dominio: "app.example.com",
+      });
+
+      expect(sincronizarTraefikCliente).toHaveBeenCalledWith("c1");
+    });
+
+    it("al eliminarlo, su servidor también deja de publicar sus rutas", async () => {
+      vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+        ...remoto,
+        clienteId: "c1",
+        rutas: [{ dominio: "app.example.com" }],
+      } as never);
+      vi.mocked(prisma.proyecto.count).mockResolvedValue(1);
+
+      await createCaller(await createContext()).proyectos.eliminar({
+        id: "p1",
+        confirmacion: remoto.nombre,
+      });
+
+      expect(sincronizarTraefikCliente).toHaveBeenCalledWith("c1", {
+        servidores: ["srv-1"],
+      });
+    });
+
+    it("su certificado se lee en el Traefik de su servidor", async () => {
+      vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+        ...remoto,
+        rutas: [{ dominio: "app.example.com" }],
+      } as never);
+      vi.mocked(certificadosDelServidor).mockResolvedValueOnce({
+        "app.example.com": { caducaEn: "2027-03-01T00:00:00.000Z" },
+      });
+
+      const p = await createCaller(await createContext()).proyectos.obtener({
+        id: "p1",
+      });
+
+      expect(certificadosDelServidor).toHaveBeenCalledWith("srv-1");
+      expect(p.ssl).toEqual({
+        activo: true,
+        caducaEn: "2027-03-01T00:00:00.000Z",
+      });
+    });
+
+    it("en la lista, cada Proyecto muestra el certificado de su servidor", async () => {
+      vi.mocked(prisma.cliente.findMany).mockResolvedValue([
+        {
+          id: "c1",
+          slug: "acme",
+          nombre: "Acme",
+          proyectos: [
+            {
+              ...remoto,
+              id: "p1",
+              servidorId: null,
+              rutas: [{ dominio: "local.example.com" }],
+              deploys: [],
+            },
+            {
+              ...remoto,
+              id: "p2",
+              rutas: [{ dominio: "vps.example.com" }],
+              deploys: [],
+            },
+          ],
+        },
+      ] as never);
+      vi.mocked(certificadosDelServidor).mockImplementation(async (id) =>
+        id ? { "vps.example.com": { caducaEn: null } } : {},
+      );
+
+      const [cliente] = await createCaller(
+        await createContext(),
+      ).proyectos.listar();
+
+      expect(cliente.proyectos.map((p) => p.ssl?.activo)).toEqual([
+        false,
+        true,
+      ]);
+      expect(certificadosDelServidor).toHaveBeenCalledTimes(2);
+    });
+
+    it("avisa de sus rutas a Servicios parados leyendo su servidor", async () => {
+      vi.mocked(prisma.deploy.findMany).mockResolvedValue([]);
+      vi.mocked(prisma.proyecto.findMany).mockImplementation((async (args: {
+        where?: { rutas?: unknown };
+      }) =>
+        args.where?.rutas
+          ? [
+              {
+                id: "p1",
+                nombre: "web-app",
+                servidorId: "srv-1",
+                cliente: { nombre: "Uno", slug: "cliente-uno" },
+                rutas: [{ dominio: "app.example.com", servicio: "web" }],
+              },
+            ]
+          : []) as never);
+      vi.mocked(listarServicios).mockResolvedValue([
+        { servicio: "web", estado: "stopped", detalle: "Exited (1)" },
+      ]);
+
+      const { rutasSinServicio } = await createCaller(
+        await createContext(),
+      ).proyectos.actividad();
+
+      expect(listarServicios).toHaveBeenCalledWith(
+        "cliente-uno",
+        "web-app",
+        DESTINO_REMOTO,
+      );
+      expect(rutasSinServicio).toHaveLength(1);
     });
   });
 
