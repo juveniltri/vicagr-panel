@@ -9,6 +9,7 @@ import { ejecutar, ErrorProceso, type Proceso } from "@/lib/backups/procesos";
 import { descifrar } from "@/lib/crypto";
 import type { Destino } from "@/lib/destino";
 import { logger } from "@/lib/logger";
+import { ficherosPorSsh } from "@/lib/servidores/ficheros";
 import type { Ejecutor } from "@/lib/servidores/probar";
 import {
   aliasServidor,
@@ -28,6 +29,8 @@ const log = logger.child({ module: "ssh" });
 // rebuilt from the database. The private keys only live in the agent.
 export const DIR_SSH = path.posix.join(tmpdir(), "vicagr-ssh");
 const SOCKET_AGENTE = `${DIR_SSH}/agent.sock`;
+// What scripts/preparar-servidor.sh creates on every Servidor.
+const RAIZ_SERVIDOR = "/var/vicagr";
 
 type Estado = { agente?: ChildProcess; cargadas: Map<string, string> };
 const g = globalThis as unknown as { __vicagrSsh?: Estado };
@@ -169,6 +172,8 @@ export async function destinoDeServidor(
     nombre: s.nombre,
     docker: new Docker({ socketPath }),
     proceso: remotoDe(config, s.id),
+    reposDir: `${RAIZ_SERVIDOR}/repos`,
+    ficheros: ficherosPorSsh(remotoDe(config, s.id), RAIZ_SERVIDOR),
   };
 }
 

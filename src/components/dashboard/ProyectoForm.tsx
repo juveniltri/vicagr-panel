@@ -26,6 +26,10 @@ const PLANTILLAS: { value: Plantilla; label: string }[] = [
   { value: "nextjs", label: "Next.js" },
 ];
 
+// TODO(multiservidor PR 2c): repositories on a Servidor.
+const TIPOS_REMOTOS: TipoProyecto[] = ["compose", "image"];
+const EN_EL_PANEL = "";
+
 const USA_REPO: TipoProyecto[] = ["dockerfile", "nodejs"];
 const REPO_OPCIONAL: TipoProyecto[] = ["compose"];
 
@@ -47,15 +51,20 @@ type ProyectoEditable = {
   limiteCpus?: number;
 };
 
+export type ServidorElegible = { id: string; nombre: string };
+
 type ModalProps = {
   clienteId?: string;
   proyecto?: ProyectoEditable;
+  // Only offered when creating: a Proyecto never moves between Servidores.
+  servidores?: ServidorElegible[];
   onClose: () => void;
 };
 
 export function ProyectoFormModal({
   clienteId,
   proyecto,
+  servidores = [],
   onClose,
 }: ModalProps) {
   const router = useRouter();
@@ -85,6 +94,7 @@ export function ProyectoFormModal({
   );
   const [cpus, setCpus] = useState(String(proyecto?.limiteCpus ?? ""));
   const [plantilla, setPlantilla] = useState<Plantilla>("ninguna");
+  const [servidorId, setServidorId] = useState(EN_EL_PANEL);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,20 +112,36 @@ export function ProyectoFormModal({
       setStartCommand("npm start");
     }
   }
+  function elegirServidor(elegido: string) {
+    setServidorId(elegido);
+    if (elegido !== EN_EL_PANEL) {
+      if (!TIPOS_REMOTOS.includes(tipo)) setTipo("compose");
+      setRepositorioUrl("");
+    }
+  }
+  const remoto = servidorId !== EN_EL_PANEL;
+  const tipos = remoto
+    ? TIPOS.filter((t) => TIPOS_REMOTOS.includes(t.value))
+    : TIPOS;
+  const opcionesServidor = [
+    { value: EN_EL_PANEL, label: "Este Panel" },
+    ...servidores.map((sv) => ({ value: sv.id, label: sv.nombre })),
+  ];
+
   // The Panel only limits the composes it generates.
   const mostrarLimites =
     proyecto?.limiteMemoriaMb != null && tipo !== "compose";
 
   const usaRepo = USA_REPO.includes(tipo);
   const repoOpcional = REPO_OPCIONAL.includes(tipo);
-  const mostrarRepo = usaRepo || repoOpcional;
+  const mostrarRepo = !remoto && (usaRepo || repoOpcional);
   const mostrarRama = usaRepo || (repoOpcional && repositorioUrl.trim() !== "");
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    const dominioFinal = dominio.trim() || undefined;
+    const dominioFinal = remoto ? undefined : dominio.trim() || undefined;
     const puertoFinal = puerto.trim() ? parseInt(puerto, 10) : undefined;
     const repoFinal =
       usaRepo || repoOpcional ? repositorioUrl.trim() || undefined : undefined;
@@ -125,6 +151,13 @@ export function ProyectoFormModal({
       tipo === "dockerfile" ? dockerfilePath.trim() || undefined : undefined;
     const buildCommandFinal =
       tipo === "nodejs" ? buildCommand.trim() || undefined : undefined;
+    const plantillaFinal =
+      plantilla === "wordpress" ? ("wordpress" as const) : undefined;
+    const opcionales: [plantilla?: "wordpress", servidorId?: string] = remoto
+      ? [plantillaFinal, servidorId]
+      : plantillaFinal
+        ? [plantillaFinal]
+        : [];
     const startCommandFinal =
       tipo === "nodejs" ? startCommand.trim() || undefined : undefined;
 
@@ -159,7 +192,7 @@ export function ProyectoFormModal({
           dockerfilePathFinal,
           buildCommandFinal,
           startCommandFinal,
-          ...(plantilla === "wordpress" ? (["wordpress"] as const) : []),
+          ...opcionales,
         );
     if (result?.error) {
       setError(result.error);
@@ -220,6 +253,30 @@ export function ProyectoFormModal({
             </div>
           )}
 
+          {!isEdit && servidores.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="servidor"
+                className="font-body text-xs text-text-muted"
+              >
+                Servidor
+              </label>
+              <Listbox
+                id="servidor"
+                value={servidorId}
+                options={opcionesServidor}
+                onChange={elegirServidor}
+              />
+              {remoto && (
+                <p className="font-body text-[11px] text-text-muted">
+                  De momento, en otro servidor solo se despliega un compose
+                  escrito en el editor o una imagen, sin dominio ni Volúmenes.
+                  El servidor no se puede cambiar después.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col gap-1">
             <label htmlFor="tipo" className="font-body text-xs text-text-muted">
               Tipo
@@ -227,7 +284,7 @@ export function ProyectoFormModal({
             <Listbox
               id="tipo"
               value={tipo}
-              options={TIPOS}
+              options={tipos}
               onChange={setTipo}
             />
           </div>
@@ -355,7 +412,7 @@ export function ProyectoFormModal({
             </div>
           )}
 
-          {!isEdit && (
+          {!isEdit && !remoto && (
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="dominio"

@@ -961,6 +961,45 @@ describe("backups por Proyecto", () => {
     m.restaurando.mockReturnValue(false);
   });
 
+  // TODO(multiservidor PR 5): copies of a Servidor's Proyectos.
+  describe("Proyecto en un servidor remoto", () => {
+    beforeEach(() => {
+      m.proyectoFind.mockResolvedValue({
+        id: "p1",
+        nombre: "web",
+        backupsHabilitados: true,
+        servidorId: "srv-1",
+        cliente: { slug: "acme" },
+      });
+    });
+
+    it.each([
+      [
+        "ver sus elementos",
+        () => caller().backups.elementosProyecto({ proyectoId: "p1" }),
+      ],
+      ["copiarlo", () => caller().backups.copiarProyecto({ proyectoId: "p1" })],
+      [
+        "restaurarlo",
+        () =>
+          caller().backups.restaurarProyecto({
+            proyectoId: "p1",
+            copiaId: COPIA,
+            claves: ["bd:app"],
+            confirmacion: "web",
+          }),
+      ],
+    ])("aún no deja %s", async (_caso, llamar) => {
+      await expect(llamar()).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: expect.stringMatching(/servidor remoto/),
+      });
+      expect(m.detectar).not.toHaveBeenCalled();
+      expect(m.copiarProyecto).not.toHaveBeenCalled();
+      expect(m.restaurarProyecto).not.toHaveBeenCalled();
+    });
+  });
+
   describe("elementosProyecto", () => {
     it("marca incluidos salvo los desmarcados y devuelve la última copia", async () => {
       m.detectar.mockResolvedValue({

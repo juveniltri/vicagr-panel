@@ -72,6 +72,22 @@ describe.skipIf(!conSh)("ficherosPorSsh", () => {
     ]);
   });
 
+  it("con permisos pedidos escribe igualmente el contenido", async () => {
+    const ruta = `${raiz}/repos/acme/.panel/api.env`;
+    await ficheros.escribir(ruta, "SECRETO=2\n", { modo: 0o600 });
+    expect(await ficheros.leer(ruta)).toBe("SECRETO=2\n");
+  });
+
+  // NTFS under Git Bash does not keep Unix permissions.
+  it.skipIf(process.platform === "win32")(
+    "escribe con los permisos pedidos, como un .env con secretos",
+    async () => {
+      const ruta = `${raiz}/repos/acme/.panel/web.env`;
+      await ficheros.escribir(ruta, "SECRETO=1\n", { modo: 0o600 });
+      expect(sh(`stat -c %a '${ruta}'`)).toBe("600");
+    },
+  );
+
   it("lee null si el fichero no existe", async () => {
     expect(await ficheros.leer(`${raiz}/no-existe.yml`)).toBeNull();
   });

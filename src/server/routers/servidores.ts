@@ -248,6 +248,14 @@ export const servidoresRouter = router({
 
   eliminar: protectedProcedure.input(idInput).mutation(async ({ input }) => {
     await servidorOrThrow(input.id);
+    const proyectos = await prisma.proyecto.count({
+      where: { servidorId: input.id },
+    });
+    if (proyectos > 0)
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: `Tiene ${proyectos} ${proyectos === 1 ? "Proyecto" : "Proyectos"}: elimínalos antes de quitar el servidor`,
+      });
     await prisma.servidor.delete({ where: { id: input.id } });
     await cerrarConexion(input.id);
   }),

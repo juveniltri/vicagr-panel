@@ -14,6 +14,7 @@ vi.mock("@/lib/prisma", () => ({
       delete: vi.fn(),
     },
     credencial: { findUnique: vi.fn() },
+    proyecto: { count: vi.fn().mockResolvedValue(0) },
   },
 }));
 
@@ -530,6 +531,33 @@ describe("servidores.eliminar", () => {
       where: { id: "s1" },
     });
     expect(cerrarConexion).toHaveBeenCalledWith("s1");
+  });
+
+  it("no lo borra mientras tenga Proyectos", async () => {
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(
+      servidorBase as never,
+    );
+    vi.mocked(prisma.proyecto.count).mockResolvedValueOnce(2);
+
+    await expect(caller.eliminar({ id: "s1" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringMatching(/2 Proyectos/),
+    });
+    expect(prisma.proyecto.count).toHaveBeenCalledWith({
+      where: { servidorId: "s1" },
+    });
+    expect(prisma.servidor.delete).not.toHaveBeenCalled();
+  });
+
+  it("con un solo Proyecto lo dice en singular", async () => {
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValue(
+      servidorBase as never,
+    );
+    vi.mocked(prisma.proyecto.count).mockResolvedValueOnce(1);
+
+    await expect(caller.eliminar({ id: "s1" })).rejects.toMatchObject({
+      message: expect.stringMatching(/^Tiene 1 Proyecto:/),
+    });
   });
 
   it("lanza NOT_FOUND si no existe", async () => {

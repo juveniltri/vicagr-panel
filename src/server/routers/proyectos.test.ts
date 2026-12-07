@@ -35,6 +35,7 @@ vi.mock("@/lib/prisma", () => ({
       updateMany: vi.fn(),
     },
     configuracionDeploy: { findUnique: vi.fn().mockResolvedValue(null) },
+    servidor: { findUnique: vi.fn() },
   },
 }));
 
@@ -135,8 +136,20 @@ vi.mock("@/lib/notificaciones", () => ({
   enviarNotificacion: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The Docker of the Proyecto's machine: the Panel's own, or a Servidor's.
+const { DESTINO_LOCAL, DESTINO_REMOTO } = vi.hoisted(() => ({
+  DESTINO_LOCAL: { servidorId: null, nombre: "local" },
+  DESTINO_REMOTO: { servidorId: "srv-1", nombre: "hetzner-1" },
+}));
+vi.mock("@/lib/docker/destinoRemoto", () => ({
+  destinoDe: vi.fn(async (p: { servidorId: string | null }) =>
+    p.servidorId ? DESTINO_REMOTO : DESTINO_LOCAL,
+  ),
+}));
+
 import { prisma } from "@/lib/prisma";
 import { estaRestaurando } from "@/lib/backups/restaurando";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { auth } from "@/lib/auth";
 import {
   iniciarProyecto,
@@ -412,6 +425,7 @@ describe("proyectos.iniciar", () => {
       "cliente-uno",
       "web-app",
       undefined,
+      DESTINO_LOCAL,
     );
     expect(iniciarProyecto).toHaveBeenCalledTimes(1);
     expect(prisma.proyecto.update).toHaveBeenCalledWith({
@@ -491,6 +505,7 @@ describe("proyectos.detener", () => {
       "cliente-uno",
       "web-app",
       undefined,
+      DESTINO_LOCAL,
     );
     expect(detenerProyecto).toHaveBeenCalledTimes(1);
     expect(prisma.proyecto.update).toHaveBeenCalledWith({
@@ -572,6 +587,7 @@ describe("proyectos.restart", () => {
       "cliente-uno",
       "web-app",
       undefined,
+      DESTINO_LOCAL,
     );
     expect(restartProyecto).toHaveBeenCalledTimes(1);
     expect(prisma.proyecto.update).toHaveBeenCalledWith({
@@ -654,6 +670,7 @@ describe("proyectos — acciones sobre un servicio", () => {
       "cliente-uno",
       "web-app",
       "worker",
+      DESTINO_LOCAL,
     );
     expect(result.estado).toBe("running");
   });
@@ -666,6 +683,7 @@ describe("proyectos — acciones sobre un servicio", () => {
       "cliente-uno",
       "web-app",
       "db",
+      DESTINO_LOCAL,
     );
   });
 
@@ -682,8 +700,13 @@ describe("proyectos — acciones sobre un servicio", () => {
       "cliente-uno",
       "web-app",
       "worker",
+      DESTINO_LOCAL,
     );
-    expect(estadoContenedores).toHaveBeenCalledWith("cliente-uno", "web-app");
+    expect(estadoContenedores).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      DESTINO_LOCAL,
+    );
     expect(result.estado).toBe("running");
   });
 
@@ -729,7 +752,11 @@ describe("proyectos.servicios", () => {
     const ctx = await createContext();
     const result = await createCaller(ctx).proyectos.servicios({ id: "p1" });
 
-    expect(listarServicios).toHaveBeenCalledWith("cliente-uno", "web-app");
+    expect(listarServicios).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      DESTINO_LOCAL,
+    );
     expect(result).toEqual(servicios);
   });
 
@@ -835,7 +862,10 @@ describe("proyectos.crear", () => {
       nombre: "web-app",
     });
 
-    expect(asegurarRedCliente).toHaveBeenCalledWith("cliente-uno");
+    expect(asegurarRedCliente).toHaveBeenCalledWith(
+      "cliente-uno",
+      DESTINO_LOCAL,
+    );
   });
 });
 
@@ -1000,7 +1030,10 @@ describe("proyectos.eliminar", () => {
     const ctx = await createContext();
     await createCaller(ctx).proyectos.eliminar({ id: "p1" });
 
-    expect(eliminarRedCliente).toHaveBeenCalledWith("cliente-uno");
+    expect(eliminarRedCliente).toHaveBeenCalledWith(
+      "cliente-uno",
+      DESTINO_LOCAL,
+    );
   });
 
   it("no llama eliminarRedCliente si quedan proyectos en el cliente", async () => {
@@ -1074,7 +1107,10 @@ describe("proyectos.eliminar", () => {
       await expect(
         createCaller(ctx).proyectos.eliminar({ id: "p1", borrarCopias: true }),
       ).rejects.toThrow("boom");
-      expect(eliminarRedCliente).toHaveBeenCalledWith("cliente-uno");
+      expect(eliminarRedCliente).toHaveBeenCalledWith(
+        "cliente-uno",
+        DESTINO_LOCAL,
+      );
     });
   });
 });
@@ -1641,6 +1677,30 @@ describe("proyectos.obtener", () => {
     expect(p.ssl).toEqual({
       activo: true,
       caducaEn: "2026-11-11T23:12:51.000Z",
+    });
+  });
+
+  it("dice en qué servidor corre: ninguno si es el del Panel", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValueOnce({
+      ...mockProyectoConCliente,
+      servidorId: null,
+    } as never);
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValueOnce({
+      ...mockProyectoConCliente,
+      servidorId: "srv-1",
+    } as never);
+    vi.mocked(prisma.servidor.findUnique).mockResolvedValueOnce({
+      id: "srv-1",
+      nombre: "vps-prod",
+    } as never);
+
+    const ctx = await createContext();
+    const caller = createCaller(ctx).proyectos;
+
+    expect((await caller.obtener({ id: "p1" })).servidor).toBeNull();
+    expect((await caller.obtener({ id: "p1" })).servidor).toEqual({
+      id: "srv-1",
+      nombre: "vps-prod",
     });
   });
 
@@ -3056,7 +3116,11 @@ describe("proyectos.deploy — cancelación y timeout", () => {
         data: { estado: "stopped" },
       }),
     );
-    expect(estadoContenedores).toHaveBeenCalledWith("cliente-uno", "web-app");
+    expect(estadoContenedores).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      DESTINO_LOCAL,
+    );
     expect(enviarNotificacion).not.toHaveBeenCalled();
   });
 
@@ -3464,11 +3528,13 @@ describe("proyectos.eliminar — lo que deja en la VPS", () => {
       mockClienteRow.slug,
       parado.nombre,
       { volumenes: false },
+      DESTINO_LOCAL,
     );
     expect(borrarFicherosProyecto).toHaveBeenCalledWith(
       mockClienteRow.slug,
       parado.nombre,
       false,
+      DESTINO_LOCAL,
     );
   });
 
@@ -3480,11 +3546,13 @@ describe("proyectos.eliminar — lo que deja en la VPS", () => {
       mockClienteRow.slug,
       parado.nombre,
       { volumenes: true },
+      DESTINO_LOCAL,
     );
     expect(borrarFicherosProyecto).toHaveBeenCalledWith(
       mockClienteRow.slug,
       parado.nombre,
       true,
+      DESTINO_LOCAL,
     );
   });
 
@@ -3507,7 +3575,10 @@ describe("proyectos.eliminar — lo que deja en la VPS", () => {
     const ctx = await createContext();
     await createCaller(ctx).proyectos.eliminar({ id: "p1" });
 
-    expect(desconectarTraefikDeRed).toHaveBeenCalledWith(mockClienteRow.slug);
+    expect(desconectarTraefikDeRed).toHaveBeenCalledWith(
+      mockClienteRow.slug,
+      DESTINO_LOCAL,
+    );
     expect(
       vi.mocked(desconectarTraefikDeRed).mock.invocationCallOrder[0],
     ).toBeLessThan(vi.mocked(eliminarRedCliente).mock.invocationCallOrder[0]);
@@ -3576,5 +3647,214 @@ describe("proyectos.crear — plantilla WordPress", () => {
 
     expect(datosCreados().composeContent).toBeUndefined();
     expect(datosCreados().variables).toBeUndefined();
+  });
+});
+
+describe("proyectos — Proyectos en un servidor remoto", () => {
+  const remoto = {
+    ...mockProyecto,
+    repositorioUrl: null,
+    composeContent: "services:\n  web:\n    image: nginx\n",
+    servidorId: "srv-1",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(auth).mockResolvedValue(mockSession as never);
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue(remoto as never);
+    vi.mocked(prisma.proyecto.update).mockResolvedValue(remoto as never);
+    vi.mocked(estadoContenedores).mockResolvedValue("running");
+  });
+
+  it("inicia, detiene y reinicia el Proyecto en el Docker de su servidor", async () => {
+    const caller = createCaller(await createContext());
+
+    await caller.proyectos.iniciar({ id: "p1" });
+    await caller.proyectos.detener({ id: "p1", servicio: "web" });
+    await caller.proyectos.restart({ id: "p1" });
+
+    expect(iniciarProyecto).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      undefined,
+      DESTINO_REMOTO,
+    );
+    expect(detenerProyecto).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      "web",
+      DESTINO_REMOTO,
+    );
+    expect(estadoContenedores).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      DESTINO_REMOTO,
+    );
+    expect(restartProyecto).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      undefined,
+      DESTINO_REMOTO,
+    );
+  });
+
+  it("lista los Servicios desde su servidor", async () => {
+    vi.mocked(listarServicios).mockResolvedValue([]);
+    await createCaller(await createContext()).proyectos.servicios({ id: "p1" });
+    expect(listarServicios).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      DESTINO_REMOTO,
+    );
+  });
+
+  it("despliega en su servidor", async () => {
+    await createCaller(await createContext()).proyectos.deploy({ id: "p1" });
+    expect(ejecutarDeploy).toHaveBeenCalledWith(
+      expect.objectContaining({ destino: DESTINO_REMOTO }),
+    );
+  });
+
+  it("si no puede conectar con el servidor, no empieza el deploy y lo dice", async () => {
+    vi.mocked(destinoDe).mockRejectedValueOnce(
+      new Error("Connection timed out"),
+    );
+
+    await expect(
+      createCaller(await createContext()).proyectos.deploy({ id: "p1" }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringMatching(
+        /No se pudo conectar con el servidor.*Connection timed out/,
+      ),
+    });
+    expect(prisma.proyecto.update).not.toHaveBeenCalled();
+    expect(ejecutarDeploy).not.toHaveBeenCalled();
+  });
+
+  it("al eliminarlo quita sus contenedores y ficheros en su servidor", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...remoto,
+      rutas: [],
+    } as never);
+    vi.mocked(prisma.proyecto.count).mockResolvedValue(1);
+
+    await createCaller(await createContext()).proyectos.eliminar({ id: "p1" });
+
+    expect(eliminarContenedoresProyecto).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      { volumenes: false },
+      DESTINO_REMOTO,
+    );
+    expect(borrarFicherosProyecto).toHaveBeenCalledWith(
+      "cliente-uno",
+      "web-app",
+      false,
+      DESTINO_REMOTO,
+    );
+  });
+
+  it("la red del Cliente se quita del servidor cuando no le quedan Proyectos allí", async () => {
+    vi.mocked(prisma.proyecto.findUnique).mockResolvedValue({
+      ...remoto,
+      rutas: [],
+    } as never);
+    vi.mocked(prisma.proyecto.count).mockResolvedValue(0);
+
+    await createCaller(await createContext()).proyectos.eliminar({ id: "p1" });
+
+    expect(prisma.proyecto.count).toHaveBeenCalledWith({
+      where: { clienteId: "c1", servidorId: "srv-1" },
+    });
+    expect(desconectarTraefikDeRed).toHaveBeenCalledWith(
+      "cliente-uno",
+      DESTINO_REMOTO,
+    );
+    expect(eliminarRedCliente).toHaveBeenCalledWith(
+      "cliente-uno",
+      DESTINO_REMOTO,
+    );
+  });
+
+  describe("crear", () => {
+    beforeEach(() => {
+      vi.mocked(prisma.cliente.findUnique).mockResolvedValue(
+        mockClienteRow as never,
+      );
+      vi.mocked(prisma.servidor.findUnique).mockResolvedValue({
+        id: "srv-1",
+      } as never);
+      vi.mocked(prisma.proyecto.create).mockImplementation((async (args: {
+        data: Record<string, unknown>;
+      }) => ({
+        ...mockProyecto,
+        ...args.data,
+        cliente: mockClienteRow,
+      })) as never);
+    });
+
+    it("guarda el servidor elegido y crea la red del Cliente allí", async () => {
+      await createCaller(await createContext()).proyectos.crear({
+        clienteId: "c1",
+        nombre: "web",
+        tipo: "image",
+        imagenUrl: "nginx:alpine",
+        servidorId: "srv-1",
+      });
+
+      expect(prisma.proyecto.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ servidorId: "srv-1" }),
+        }),
+      );
+      expect(asegurarRedCliente).toHaveBeenCalledWith(
+        "cliente-uno",
+        DESTINO_REMOTO,
+      );
+    });
+
+    it("rechaza un servidor que no existe", async () => {
+      vi.mocked(prisma.servidor.findUnique).mockResolvedValue(null);
+      await expect(
+        createCaller(await createContext()).proyectos.crear({
+          clienteId: "c1",
+          nombre: "web",
+          servidorId: "nope",
+        }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(prisma.proyecto.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["con repositorio", { repositorioUrl: "https://github.com/o/r" }],
+      ["de tipo Dockerfile", { tipo: "dockerfile" as const }],
+      ["de tipo Node.js", { tipo: "nodejs" as const }],
+      ["con dominio", { dominio: "app.example.com" }],
+    ])("aún no admite un Proyecto %s", async (_caso, extra) => {
+      await expect(
+        createCaller(await createContext()).proyectos.crear({
+          clienteId: "c1",
+          nombre: "web",
+          servidorId: "srv-1",
+          ...extra,
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringMatching(/servidor remoto/),
+      });
+      expect(prisma.proyecto.create).not.toHaveBeenCalled();
+    });
+  });
+
+  it("al editarlo, no admite ponerle un repositorio", async () => {
+    await expect(
+      createCaller(await createContext()).proyectos.editar({
+        id: "p1",
+        nombre: "web-app",
+        repositorioUrl: "https://github.com/o/r",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(prisma.proyecto.update).not.toHaveBeenCalled();
   });
 });

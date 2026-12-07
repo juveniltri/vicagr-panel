@@ -1,6 +1,8 @@
 // src/server/routers/proyectos.ts
 import { captureException } from "@sentry/nextjs";
 import { TRPCError } from "@trpc/server";
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { z } from "zod";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import {
@@ -66,6 +68,46 @@ const proyectoInput = z.object({
   limiteMemoriaMb: z.number().int().min(64).max(1_048_576).optional(),
   limiteCpus: z.number().min(0.1).max(256).optional(),
 });
+
+// TODO(multiservidor PR 2c): Proyectos with a repository on a Servidor.
+function rechazarSiNoCabeEnServidor(
+  servidorId: string | null | undefined,
+  datos: { repositorioUrl?: string; tipo?: string; dominio?: string },
+) {
+  if (!servidorId) return;
+  if (
+    datos.repositorioUrl ||
+    datos.tipo === "dockerfile" ||
+    datos.tipo === "nodejs"
+  )
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "En un servidor remoto, de momento, solo se despliegan Proyectos de compose pegado o de imagen, sin repositorio",
+    });
+  // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
+  if (datos.dominio)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "Los dominios de un Proyecto en un servidor remoto llegarán en una próxima versión",
+    });
+}
+
+// Opens the SSH connection to the Proyecto's Servidor (or returns the local
+// Docker): an unreachable Servidor is the user's to fix, not a Panel bug.
+async function destinoDelProyecto(proyecto: {
+  servidorId: string | null;
+}): Promise<Destino> {
+  try {
+    return await destinoDe({ servidorId: proyecto.servidorId ?? null });
+  } catch (err) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: `No se pudo conectar con el servidor del Proyecto: ${(err as Error).message}`,
+    });
+  }
+}
 
 const idInput = z.object({ id: z.string() });
 
@@ -166,6 +208,7 @@ export async function lanzarDeploy(
   },
 ) {
   rechazarSiRestaurando(proyecto.id);
+  const destino = await destinoDelProyecto(proyecto);
   const [variablesDB, volumenesDB, configDeploy] = await Promise.all([
     prisma.variableEntorno.findMany({ where: { proyectoId: proyecto.id } }),
     prisma.volumen.findMany({ where: { proyectoId: proyecto.id } }),
@@ -243,6 +286,7 @@ export async function lanzarDeploy(
       ),
     ],
     timeoutMinutos: configDeploy?.timeoutMinutos ?? TIMEOUT_DEPLOY_POR_DEFECTO,
+    destino,
   })
     .then(async ({ resultado, output, porTimeout }) => {
       if (resultado === "cancelado") {
@@ -250,6 +294,7 @@ export async function lanzarDeploy(
         const estado = await estadoContenedores(
           proyecto.cliente.slug,
           proyecto.nombre,
+          destino,
         ).catch(() => "error" as const);
         await prisma.proyecto.update({
           where: { id: proyecto.id },
@@ -292,7 +337,12 @@ export async function lanzarDeploy(
 // Routes whose Servicio has no running container: Traefik answers 502 there.
 async function rutasSinServicio() {
   const proyectos = await prisma.proyecto.findMany({
-    where: { estado: "running", rutas: { some: { servicio: { not: null } } } },
+    where: {
+      estado: "running",
+      rutas: { some: { servicio: { not: null } } },
+      // TODO(multiservidor PR 2b-2): a Servidor's routes, read from its Docker.
+      servidorId: null,
+    },
     orderBy: { nombre: "asc" },
     select: {
       id: true,
@@ -342,6 +392,12 @@ export const proyectosRouter = router({
     const conSecretoPropio = await prisma.proyecto.count({
       where: { id: proyecto.id, secretoWebhookCifrado: { not: null } },
     });
+    const servidor = proyecto.servidorId
+      ? await prisma.servidor.findUnique({
+          where: { id: proyecto.servidorId },
+          select: { id: true, nombre: true },
+        })
+      : null;
     return {
       secretoWebhookPropio: conSecretoPropio > 0,
       ssl: dominio
@@ -351,6 +407,7 @@ export const proyectosRouter = router({
       nombre: proyecto.nombre,
       clienteSlug: proyecto.cliente.slug,
       clienteNombre: proyecto.cliente.nombre,
+      servidor,
       estado: proyecto.estado,
       dominio,
       repositorioUrl: proyecto.repositorioUrl,
@@ -378,17 +435,23 @@ export const proyectosRouter = router({
 
   servicios: protectedProcedure.input(idInput).query(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
-    return listarServicios(proyecto.cliente.slug, proyecto.nombre);
+    return listarServicios(
+      proyecto.cliente.slug,
+      proyecto.nombre,
+      await destinoDelProyecto(proyecto),
+    );
   }),
 
   iniciar: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await iniciarProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -407,11 +470,13 @@ export const proyectosRouter = router({
   detener: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await detenerProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -423,7 +488,11 @@ export const proyectosRouter = router({
     }
     // Stopping one service leaves the project running if others still are
     const estado = input.servicio
-      ? await estadoContenedores(proyecto.cliente.slug, proyecto.nombre)
+      ? await estadoContenedores(
+          proyecto.cliente.slug,
+          proyecto.nombre,
+          destino,
+        )
       : "stopped";
     return prisma.proyecto.update({
       where: { id: input.id },
@@ -434,11 +503,13 @@ export const proyectosRouter = router({
   restart: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await restartProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -462,6 +533,8 @@ export const proyectosRouter = router({
         dominio: dominioSchema.optional(),
         // Starts the Proyecto from a ready-made compose and its variables.
         plantilla: z.enum(["wordpress"]).optional(),
+        // Absent: the Panel's own machine.
+        servidorId: z.string().optional(),
       }),
     )
     .mutation(async ({ input }) => {
@@ -474,6 +547,18 @@ export const proyectosRouter = router({
           message: "Cliente no encontrado",
         });
       await rechazarSiNombreColisiona(cliente.slug, input.nombre);
+      rechazarSiNoCabeEnServidor(input.servidorId, input);
+      if (
+        input.servidorId &&
+        !(await prisma.servidor.findUnique({ where: { id: input.servidorId } }))
+      )
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Servidor no encontrado",
+        });
+      const destino = await destinoDelProyecto({
+        servidorId: input.servidorId ?? null,
+      });
       if (input.dominio)
         await comprobarRutaDisponible({
           dominio: input.dominio,
@@ -490,6 +575,7 @@ export const proyectosRouter = router({
         data: {
           nombre: input.nombre,
           clienteId: input.clienteId,
+          servidorId: input.servidorId,
           ...(input.dominio && {
             rutas: {
               create: { dominio: input.dominio, puerto: input.puerto ?? 80 },
@@ -513,7 +599,7 @@ export const proyectosRouter = router({
         include: { cliente: true },
       });
 
-      await asegurarRedCliente(creado.cliente.slug);
+      await asegurarRedCliente(creado.cliente.slug, destino);
       if (input.dominio) await sincronizarTraefikCliente(creado.clienteId);
 
       return creado;
@@ -531,6 +617,7 @@ export const proyectosRouter = router({
           code: "CONFLICT",
           message: "No se puede renombrar un proyecto en ejecución",
         });
+      rechazarSiNoCabeEnServidor(proyecto.servidorId, input);
       if (input.nombre !== proyecto.nombre)
         await rechazarSiNombreColisiona(
           proyecto.cliente.slug,
@@ -597,22 +684,30 @@ export const proyectosRouter = router({
         });
       const { slug } = proyecto.cliente;
       const borrarDatos = input.borrarDatos ?? false;
+      const destino = await destinoDelProyecto(proyecto);
       // Before the row goes: if Docker refuses, the Proyecto is still in the
       // Panel to try again, instead of leaving containers nobody can stop.
-      await eliminarContenedoresProyecto(slug, proyecto.nombre, {
-        volumenes: borrarDatos,
-      });
+      await eliminarContenedoresProyecto(
+        slug,
+        proyecto.nombre,
+        { volumenes: borrarDatos },
+        destino,
+      );
       await prisma.proyecto.delete({ where: { id: input.id } });
-      await borrarFicherosProyecto(slug, proyecto.nombre, borrarDatos);
+      await borrarFicherosProyecto(slug, proyecto.nombre, borrarDatos, destino);
       if (proyecto.rutas.length > 0)
         await sincronizarTraefikCliente(proyecto.clienteId);
+      // The Cliente's network lives on each machine that runs its Proyectos.
       const restantes = await prisma.proyecto.count({
-        where: { clienteId: proyecto.clienteId },
+        where: {
+          clienteId: proyecto.clienteId,
+          servidorId: proyecto.servidorId ?? null,
+        },
       });
       if (restantes === 0) {
         // Docker refuses to remove a network Traefik is still attached to.
-        await desconectarTraefikDeRed(slug);
-        await eliminarRedCliente(slug);
+        await desconectarTraefikDeRed(slug, destino);
+        await eliminarRedCliente(slug, destino);
       }
       // Last, so an unexpected error here cannot skip the cleanup above.
       if (input.borrarCopias) {

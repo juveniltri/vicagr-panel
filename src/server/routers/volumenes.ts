@@ -55,6 +55,13 @@ export const volumenesRouter = router({
           code: "NOT_FOUND",
           message: "Proyecto no encontrado",
         });
+      // TODO(multiservidor PR 3): Volúmenes on a Servidor.
+      if (proyecto.servidorId)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Los Volúmenes de un Proyecto en un servidor remoto llegarán en una próxima versión",
+        });
 
       const hostDir = rutaHostVolumen(
         env.REPOS_DIR,

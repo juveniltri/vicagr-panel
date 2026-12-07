@@ -151,6 +151,7 @@ async function proyectoOrThrow(id: string) {
       id: true,
       nombre: true,
       backupsHabilitados: true,
+      servidorId: true,
       cliente: { select: { slug: true } },
     },
   });
@@ -158,6 +159,18 @@ async function proyectoOrThrow(id: string) {
     throw new TRPCError({
       code: "NOT_FOUND",
       message: "Proyecto no encontrado",
+    });
+  return proyecto;
+}
+
+// TODO(multiservidor PR 5): copies of a Servidor's Proyectos.
+async function proyectoLocalOrThrow(id: string) {
+  const proyecto = await proyectoOrThrow(id);
+  if (proyecto.servidorId)
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Las copias de los Proyectos en un servidor remoto llegarán en una próxima versión",
     });
   return proyecto;
 }
@@ -453,7 +466,7 @@ export const backupsRouter = router({
   elementosProyecto: protectedProcedure
     .input(proyectoInput)
     .query(async ({ input }) => {
-      const proyecto = await proyectoOrThrow(input.proyectoId);
+      const proyecto = await proyectoLocalOrThrow(input.proyectoId);
       const [deteccion, filas, ultima] = await Promise.all([
         detectarProyecto(proyecto.cliente.slug, proyecto.nombre),
         prisma.elementoBackup.findMany({
@@ -524,6 +537,7 @@ export const backupsRouter = router({
   copiarProyecto: protectedProcedure
     .input(proyectoInput)
     .mutation(async ({ input }) => {
+      await proyectoLocalOrThrow(input.proyectoId);
       try {
         return await iniciarCopiaProyecto(input.proyectoId);
       } catch (err) {
@@ -596,7 +610,7 @@ export const backupsRouter = router({
       }),
     )
     .mutation(async ({ input }) => {
-      const proyecto = await proyectoOrThrow(input.proyectoId);
+      const proyecto = await proyectoLocalOrThrow(input.proyectoId);
       if (input.confirmacion !== proyecto.nombre)
         throw new TRPCError({
           code: "BAD_REQUEST",

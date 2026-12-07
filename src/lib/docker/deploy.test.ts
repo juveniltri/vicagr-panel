@@ -6,6 +6,7 @@ const {
   mockSpawn,
   mockWriteFile,
   mockMkdir,
+  mockRm,
   mockUnlink,
   mockListContainers,
   mockConnect,
@@ -56,6 +57,7 @@ const {
     mockWriteFile: vi.fn().mockResolvedValue(undefined),
     mockMkdir: vi.fn().mockResolvedValue(undefined),
     mockUnlink: vi.fn().mockResolvedValue(undefined),
+    mockRm: vi.fn().mockResolvedValue(undefined),
     mockReadFile: vi.fn().mockResolvedValue(""),
     mockListContainers: vi.fn().mockResolvedValue([]),
     mockConnect: vi.fn().mockResolvedValue(undefined),
@@ -90,6 +92,7 @@ vi.mock("node:fs/promises", () => ({
   writeFile: mockWriteFile,
   mkdir: mockMkdir,
   unlink: mockUnlink,
+  rm: mockRm,
   readFile: mockReadFile,
   readdir: mockReaddir,
   stat: mockStat,
@@ -136,6 +139,32 @@ const baseParams = {
   proyectoNombre: "web-app",
 };
 
+// A Servidor whose files are kept in memory: what the deploy writes there.
+function destinoRemoto() {
+  const escritos = new Map<string, { contenido: string; modo?: number }>();
+  const destino: Destino = {
+    servidorId: "srv-1",
+    nombre: "hetzner-1",
+    docker: new Docker(),
+    proceso: (p) => ({
+      comando: "ssh",
+      args: ["hetzner-1", p.comando, ...p.args],
+      env: p.env,
+    }),
+    reposDir: "/remoto/repos",
+    ficheros: {
+      escribir: vi.fn(async (ruta, contenido, opciones) => {
+        escritos.set(ruta, { contenido, modo: opciones?.modo });
+      }),
+      leer: vi.fn(
+        async (ruta: string) => escritos.get(ruta)?.contenido ?? null,
+      ),
+      borrar: vi.fn(async () => {}),
+    },
+  };
+  return { destino, escritos };
+}
+
 describe("deployProyecto", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -168,18 +197,14 @@ describe("deployProyecto", () => {
   });
 
   it("lanza Docker en el Destino del Proyecto: compose, red y limpieza", async () => {
-    const remoto: Destino = {
-      servidorId: "srv-1",
-      nombre: "hetzner-1",
-      docker: new Docker(),
-      proceso: (p) => ({
-        comando: "ssh",
-        args: ["hetzner-1", p.comando, ...p.args],
-        env: p.env,
-      }),
-    };
+    const { destino: remoto } = destinoRemoto();
 
-    await deployProyecto({ ...baseParams, destino: remoto });
+    await deployProyecto({
+      ...baseParams,
+      repoUrl: null,
+      composeContent: "services:\n  web:\n    image: nginx:alpine\n",
+      destino: remoto,
+    });
 
     expect(mockSpawn).toHaveBeenCalledWith(
       "ssh",
@@ -686,6 +711,48 @@ describe("deployProyecto — composeContent (compose editor)", () => {
     );
   });
 
+  it("en un servidor remoto escribe el compose y el .env en el servidor, no en el Panel", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({
+      ...baseParams,
+      repoUrl: null,
+      composeContent: composeYaml,
+      variables: [{ clave: "SECRET", valor: "abc123" }],
+      destino,
+    });
+
+    expect(
+      escritos.get("/remoto/repos/acme/.panel/web-app.docker-compose.yml")
+        ?.contenido,
+    ).toContain("nginx:alpine");
+    expect(escritos.get("/remoto/repos/acme/.panel/web-app.env")).toEqual({
+      contenido: "SECRET=abc123",
+      modo: 0o600,
+    });
+    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockMkdir).not.toHaveBeenCalled();
+    const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+    expect(spawnArgs).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+        "--env-file",
+        "/remoto/repos/acme/.panel/web-app.env",
+      ]),
+    );
+  });
+
+  it("un Proyecto con repositorio aún no se despliega en un servidor remoto", async () => {
+    const { destino } = destinoRemoto();
+
+    await expect(deployProyecto({ ...baseParams, destino })).rejects.toThrow(
+      /repositorio.*servidor remoto/i,
+    );
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
   it("escribe composeContent en panelDir como fichero compose", async () => {
     await deployProyecto({ ...baseParams, composeContent: composeYaml });
 
@@ -767,7 +834,10 @@ describe("deployProyecto — composeContent (compose editor)", () => {
     expect(
       vi.mocked(mockWriteFile).mock.calls.filter(([p]) => p === comun),
     ).toHaveLength(0);
-    expect(mockUnlink).toHaveBeenCalledWith(comun);
+    expect(mockRm).toHaveBeenCalledWith(comun, {
+      recursive: true,
+      force: true,
+    });
   });
 
   it("compose pegado: env_file: .env apunta al fichero del propio Proyecto", async () => {
@@ -1709,7 +1779,7 @@ describe("borrarFicherosProyecto", () => {
   it("borra siempre los ficheros con las variables descifradas y los que generó el Panel", async () => {
     await borrarFicherosProyecto("acme", "web-app", false);
 
-    const borrados = mockUnlink.mock.calls.map(([ruta]) => ruta);
+    const borrados = mockRm.mock.calls.map(([ruta]) => ruta);
     expect(borrados).toEqual(
       expect.arrayContaining([
         "/var/vicagr/repos/acme/web-app/.env",
@@ -1743,8 +1813,30 @@ describe("borrarFicherosProyecto", () => {
     );
   });
 
+  it("en un servidor remoto borra esos ficheros en el servidor, no en el Panel", async () => {
+    const { destino } = destinoRemoto();
+
+    await borrarFicherosProyecto("acme", "web-app", true, destino);
+
+    const borrados = vi
+      .mocked(destino.ficheros.borrar)
+      .mock.calls.map(([ruta]) => ruta);
+    expect(borrados).toEqual(
+      expect.arrayContaining([
+        "/remoto/repos/acme/.panel/web-app.env",
+        "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+      ]),
+    );
+    expect(mockUnlink).not.toHaveBeenCalled();
+    expect(mockEjecutar).toHaveBeenCalledWith(
+      "ssh",
+      expect.arrayContaining(["-v", "/remoto/repos/acme:/destino"]),
+      expect.anything(),
+    );
+  });
+
   it("que falte un fichero o falle el borrado no impide eliminar el Proyecto", async () => {
-    mockUnlink.mockRejectedValue(new Error("ENOENT"));
+    mockRm.mockRejectedValue(new Error("EACCES"));
     mockEjecutar.mockRejectedValue(new Error("docker"));
 
     await expect(

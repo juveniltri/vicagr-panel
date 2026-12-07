@@ -149,8 +149,9 @@ describe("iniciarCicloDiario", () => {
       expect.any(AbortSignal),
       { origen: "programado", comprobar: false, retencion: false },
     );
+    // TODO(multiservidor PR 5): a Servidor's Proyectos are copied too.
     expect(m.proyectos).toHaveBeenCalledWith({
-      where: { backupsHabilitados: true },
+      where: { backupsHabilitados: true, servidorId: null },
       select: { id: true, nombre: true, cliente: { select: { slug: true } } },
     });
     expect(m.create).toHaveBeenCalledWith({

@@ -414,6 +414,7 @@ describe("solo desde Cloudflare", () => {
 type ProyectoBD = {
   id: string;
   nombre: string;
+  servidorId?: string | null;
   rutas: ReturnType<typeof ruta>[];
 };
 
@@ -446,6 +447,26 @@ describe("sincronizarTraefikCliente", () => {
       mockConectar.mock.invocationCallOrder[0]!,
     );
     expect(fs.mkdir).toHaveBeenCalledWith(DIR, { recursive: true });
+  });
+
+  // TODO(multiservidor PR 2b-2): its routes go to its Servidor's Traefik.
+  it("un Proyecto en un servidor remoto no entra en el Traefik del Panel", async () => {
+    mockClienteFindUnique.mockResolvedValue(
+      clienteEnBD("acme", [
+        { id: "p1", nombre: "web", rutas: [ruta()] },
+        {
+          id: "p2",
+          nombre: "api",
+          servidorId: "srv-1",
+          rutas: [ruta({ dominio: "api.example.com" })],
+        },
+      ]),
+    );
+
+    await sincronizarTraefikCliente("c-acme");
+
+    expect([...ficheros.keys()]).toEqual(["acme_web.yml"]);
+    expect(ficheros.get("acme_web.yml")).not.toContain("api.example.com");
   });
 
   it("un Proyecto sin rutas pierde su fichero y, si era el último del Cliente, Traefik sale de la red", async () => {

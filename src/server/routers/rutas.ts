@@ -294,6 +294,13 @@ export const rutasRouter = router({
     .input(conWwwCoherente(rutaInput.extend({ proyectoId: z.string() })))
     .mutation(async ({ input }) => {
       const proyecto = await findProyectoOrThrow(input.proyectoId);
+      // TODO(multiservidor PR 2b-2): routes through the Servidor's Traefik.
+      if (proyecto.servidorId)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Los dominios de un Proyecto en un servidor remoto llegarán en una próxima versión",
+        });
       const total = await prisma.rutaProyecto.count({
         where: { proyectoId: proyecto.id },
       });

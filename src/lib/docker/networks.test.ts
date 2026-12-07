@@ -12,6 +12,8 @@ const { mockListNetworks, mockCreateNetwork, mockRemove, mockGetNetwork } =
     };
   });
 
+vi.mock("@/env", () => ({ env: { REPOS_DIR: "/var/vicagr/repos" } }));
+
 vi.mock("./client", () => ({
   docker: {
     listNetworks: mockListNetworks,

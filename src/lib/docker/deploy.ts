@@ -734,13 +734,23 @@ export async function deployProyecto(params: {
   const volumenes = params.volumenes ?? [];
   const destino = params.destino ?? destinoLocal;
 
+  const { ficheros } = destino;
+
+  // TODO(multiservidor PR 2c): clone on the Panel and git push to the Servidor.
+  const usaRepositorio =
+    tipo !== "image" && !(tipo === "compose" && composeContent);
+  if (destino.servidorId && usaRepositorio)
+    throw new Error(
+      "Los Proyectos con repositorio aún no se despliegan en un servidor remoto",
+    );
+
   const puerto = params.puerto ?? 3000;
-  const repoDir = `${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`;
-  const panelDir = `${env.REPOS_DIR}/${clienteSlug}/.panel`;
+  const repoDir = `${destino.reposDir}/${clienteSlug}/${proyectoNombre}`;
+  const panelDir = `${destino.reposDir}/${clienteSlug}/.panel`;
   const keyFilePath = `${panelDir}/${proyectoNombre}.deploy_key`;
   const projectSlug = `${clienteSlug}-${proyectoNombre}`;
 
-  await mkdir(panelDir, { recursive: true });
+  if (!destino.servidorId) await mkdir(panelDir, { recursive: true });
 
   if (credencial) {
     // SSH requires Unix line endings and a trailing newline — normalize before writing
@@ -806,6 +816,7 @@ export async function deployProyecto(params: {
     ];
     const esComposeDesdeRepo = tipo === "compose" && !composeContent;
     let escribioEnvLocal = false;
+    let composeUsuario: string | null = null;
 
     if (tipo === "compose") {
       if (composeContent) {
@@ -817,18 +828,20 @@ export async function deployProyecto(params: {
           substituirVarsEnCompose(composeContent, runtimeVars),
           `${proyectoNombre}.env`,
         );
-        await writeFile(composePath, processedContent, { encoding: "utf-8" });
+        await ficheros.escribir(composePath, processedContent);
         composeFile = composePath;
+        composeUsuario = processedContent;
         // Always write .env — the compose may have `env_file: .env` directives that
         // require the file to exist even when no vars are configured yet.
         const envContent = serializarEnvFile(runtimeVars);
-        await writeFile(`${panelDir}/${proyectoNombre}.env`, envContent, {
-          encoding: "utf-8",
-          mode: 0o600,
-        });
+        await ficheros.escribir(
+          `${panelDir}/${proyectoNombre}.env`,
+          envContent,
+          { modo: 0o600 },
+        );
         // Left by versions before 3.1.0, which shared it between the Cliente's
         // Proyectos. TODO: drop this cleanup once every VPS has redeployed.
-        await unlink(`${panelDir}/.env`).catch(() => {});
+        await ficheros.borrar(`${panelDir}/.env`).catch(() => {});
       } else {
         composeFile = `${repoDir}/docker-compose.yml`;
         // Always write .env next to the compose file — docker compose auto-loads it for
@@ -930,7 +943,7 @@ export async function deployProyecto(params: {
     } else {
       // image
       const composePath = `${panelDir}/${proyectoNombre}.docker-compose.yml`;
-      await writeFile(
+      await ficheros.escribir(
         composePath,
         generarDockerComposeConImage({
           imagenUrl: imagenUrl!,
@@ -946,8 +959,8 @@ export async function deployProyecto(params: {
     // dockerfile/nodejs/image generan siempre un único servicio "app"; en compose
     // (repo o composeContent) hay que averiguar cuál de los servicios del YAML es
     // el que sirve el puerto configurado.
-    const composeUsuario =
-      tipo === "compose" ? await readFile(composeFile, "utf-8") : null;
+    if (esComposeDesdeRepo)
+      composeUsuario = await readFile(composeFile, "utf-8");
     const servicioObjetivo =
       composeUsuario !== null
         ? encontrarServicioPorPuerto(composeUsuario, puerto)
@@ -960,7 +973,7 @@ export async function deployProyecto(params: {
     const overrideArgs: string[] = [];
     if (overrideLogging) {
       const overridePath = `${panelDir}/${proyectoNombre}.logging.yml`;
-      await writeFile(overridePath, overrideLogging, { encoding: "utf-8" });
+      await ficheros.escribir(overridePath, overrideLogging);
       overrideArgs.push("-f", overridePath);
     }
 
@@ -1051,7 +1064,7 @@ export async function borrarFicherosProyecto(
   borrarDatos: boolean,
   destino: Destino = destinoLocal,
 ): Promise<void> {
-  const clienteDir = `${env.REPOS_DIR}/${clienteSlug}`;
+  const clienteDir = `${destino.reposDir}/${clienteSlug}`;
   const repoDir = `${clienteDir}/${proyectoNombre}`;
   const generado = `${clienteDir}/.panel/${proyectoNombre}`;
   await Promise.all(
@@ -1064,7 +1077,7 @@ export async function borrarFicherosProyecto(
       `${generado}.Dockerfile`,
       `${generado}.Dockerfile.dockerignore`,
       `${generado}.deploy_key`,
-    ].map((ruta) => unlink(ruta).catch(() => {})),
+    ].map((ruta) => destino.ficheros.borrar(ruta).catch(() => {})),
   );
   if (!borrarDatos) return;
   // As root in a helper container: the data belongs to the containers' users.

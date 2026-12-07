@@ -475,3 +475,71 @@ describe("ProyectoFormModal — plantillas", () => {
     expect(screen.queryByLabelText("Plantilla")).toBeNull();
   });
 });
+
+describe("ProyectoFormModal — servidor", () => {
+  const SERVIDORES = [{ id: "srv-1", nombre: "vps-prod" }];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(crearProyectoAction).mockResolvedValue(undefined);
+  });
+
+  const elegirServidor = (nombre: RegExp) => {
+    fireEvent.click(screen.getByLabelText("Servidor"));
+    fireEvent.click(screen.getByRole("option", { name: nombre }));
+  };
+  const crear = async () => {
+    fireEvent.change(screen.getByLabelText(/nombre/i), {
+      target: { value: "web" },
+    });
+    fireEvent.submit(screen.getByLabelText(/nombre/i).closest("form")!);
+    await waitFor(() => expect(crearProyectoAction).toHaveBeenCalled());
+    return vi.mocked(crearProyectoAction).mock.calls[0];
+  };
+
+  it("sin servidores no ofrece elegirlo y crea el Proyecto en el Panel", async () => {
+    render(<ProyectoFormModal clienteId={CLIENT_ID} onClose={onClose} />);
+
+    expect(screen.queryByLabelText("Servidor")).toBeNull();
+    expect(await crear()).toHaveLength(11);
+  });
+
+  it("en un servidor remoto crea el Proyecto allí, solo de compose pegado o imagen", async () => {
+    render(
+      <ProyectoFormModal
+        clienteId={CLIENT_ID}
+        servidores={SERVIDORES}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/repositorio/i), {
+      target: { value: "https://github.com/org/repo" },
+    });
+    elegirServidor(/vps-prod/);
+
+    expect(screen.queryByLabelText(/repositorio/i)).toBeNull();
+    expect(screen.queryByLabelText(/dominio/i)).toBeNull();
+    fireEvent.click(screen.getByLabelText("Tipo"));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Docker Compose",
+      "Docker Image",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "Docker Compose" }));
+
+    const args = await crear();
+    expect(args[3]).toBeUndefined();
+    expect(args.at(-1)).toBe("srv-1");
+  });
+
+  it("al editar no deja cambiar de servidor", () => {
+    render(
+      <ProyectoFormModal
+        proyecto={mockProyecto}
+        servidores={SERVIDORES}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.queryByLabelText("Servidor")).toBeNull();
+  });
+});

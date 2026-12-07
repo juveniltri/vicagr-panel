@@ -201,8 +201,9 @@ async function ejecutarCiclo(
     retencion: false,
   });
   await conRestic(config, signal, async (r) => {
+    // TODO(multiservidor PR 5): a Servidor's Proyectos are copied too.
     const proyectos = await prisma.proyecto.findMany({
-      where: { backupsHabilitados: true },
+      where: { backupsHabilitados: true, servidorId: null },
       select: SELECCION_PROYECTO,
     });
     for (const p of proyectos) {

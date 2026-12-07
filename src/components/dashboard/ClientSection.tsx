@@ -6,9 +6,15 @@ import { eliminarClienteAction } from "@/app/(panel)/actions";
 import type { ClienteConProyectos } from "@/lib/schemas/dashboard";
 import { ClienteFormModal } from "./ClienteForm";
 import { FilaProyecto } from "./FilaProyecto";
-import { ProyectoFormModal } from "./ProyectoForm";
+import { ProyectoFormModal, type ServidorElegible } from "./ProyectoForm";
 
-export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
+export function ClientSection({
+  cliente,
+  servidores = [],
+}: {
+  cliente: ClienteConProyectos;
+  servidores?: ServidorElegible[];
+}) {
   const router = useRouter();
   const [showEditCliente, setShowEditCliente] = useState(false);
   const [showNuevoProyecto, setShowNuevoProyecto] = useState(false);
@@ -137,6 +143,7 @@ export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
       {showNuevoProyecto && (
         <ProyectoFormModal
           clienteId={cliente.id}
+          servidores={servidores}
           onClose={() => setShowNuevoProyecto(false)}
         />
       )}

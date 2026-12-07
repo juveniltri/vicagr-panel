@@ -1,5 +1,6 @@
 import { type NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { streamProyectoLogs } from "@/lib/docker/proyectos";
 import { prisma } from "@/lib/prisma";
 
@@ -33,6 +34,7 @@ export async function GET(
             );
           },
           abortController.signal,
+          await destinoDe(proyecto),
         );
         // Without an explicit end event EventSource reconnects on its own and
         // the viewer keeps showing a stream that is never coming back.

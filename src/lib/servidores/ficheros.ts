@@ -38,12 +38,22 @@ export function ficherosPorSsh(remoto: Remoto, raiz = "/var/vicagr") {
   const sh = (script: string, ruta: string, entrada?: string) =>
     ejecutarSh(remoto, script, [comprobarRuta(ruta, raiz)], entrada);
   return {
-    async escribir(ruta: string, contenido: string): Promise<void> {
+    async escribir(
+      ruta: string,
+      contenido: string,
+      opciones: { modo?: number } = {},
+    ): Promise<void> {
       // Written aside and renamed: a cut connection never leaves a compose
-      // or an .env half written.
+      // or an .env half written, and the permissions are set before the
+      // file appears under its name.
+      const chmod =
+        opciones.modo === undefined
+          ? ""
+          : `chmod ${(opciones.modo & 0o777).toString(8)} "$t"; `;
       await sh(
         'set -e; mkdir -p "$(dirname "$1")"; t="$1.vicagr-tmp"; ' +
-          'trap \'rm -f "$t"\' EXIT; cat > "$t"; mv -f "$t" "$1"',
+          `trap 'rm -f "$t"' EXIT; umask 077; cat > "$t"; ${chmod}` +
+          'mv -f "$t" "$1"',
         ruta,
         contenido,
       );
