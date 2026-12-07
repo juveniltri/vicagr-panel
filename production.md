@@ -991,13 +991,21 @@ El SSH de los servidores no queda abierto a Internet: el Panel llega a ellos por
 
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
-tailscale up --advertise-tags=tag:panel   # en la máquina del Panel
-tailscale up --advertise-tags=tag:vps     # en cada VPS
+tailscale up --advertise-tags=tag:panel --accept-dns=false   # en la máquina del Panel
+tailscale up --advertise-tags=tag:vps --accept-dns=false     # en cada VPS
 tailscale ip -4                           # la IP 100.x.y.z que se pone en el Panel
 ```
 
-En la consola de Tailscale (**Access controls**), que el Panel solo llegue al 22 de los VPS y nada
-vaya en sentido contrario:
+Con `--accept-dns=false` cada máquina sigue usando su DNS de siempre (si no, Tailscale lo sustituye
+y una máquina que resuelve sus dominios con un DNS local deja de hacerlo). Por eso, en el Panel el
+servidor se da de alta por su IP `100.x.y.z`, no por el nombre de Tailscale. No pongas
+`--accept-routes`: si la máquina del Panel está en una red que otro nodo anuncia como subnet router,
+intentaría llegar a su propia red por Tailscale.
+
+En la consola de Tailscale (**Access controls**), **antes** del `tailscale up` (sin las etiquetas
+declaradas, Tailscale las rechaza), que el Panel solo llegue al 22 de los VPS y nada vaya en sentido
+contrario. Si el tailnet ya tiene una política, **añade** estas entradas a la tuya en vez de
+sustituirla, o dejarías sin acceso a las demás máquinas:
 
 ```json
 {
@@ -1011,29 +1019,66 @@ vaya en sentido contrario:
 
 Desactiva **Key expiry** en las máquinas etiquetadas para que no se caigan a los 180 días.
 
+Comprueba desde la máquina del Panel que llega al 22 del VPS también **desde su contenedor**, que es
+quien conecta: `docker compose exec panel nc -vz -w3 <ip-tailscale> 22`.
+
 > Sin Tailscale también funciona con la IP pública del VPS y el 22 abierto: prepara el servidor con
 > `--sin-tailscale` (§ G3). La clave sigue siendo la única forma de entrar y fail2ban corta los
 > intentos repetidos.
 
 ### G2. Firewall del VPS
 
-En el firewall del proveedor, solo **80** y **443** de entrada. El 22 queda cerrado: el Panel entra por
-la tailnet y, en una emergencia, se usa la consola web del proveedor (Hetzner: **Console**).
+En el firewall del proveedor, solo **80** y **443** de entrada; la salida, sin reglas (Tailscale la
+necesita). El 22 queda cerrado: el Panel entra por la tailnet y, en una emergencia, se usa la consola
+web del proveedor (Hetzner: **Console**). Ciérralo **al final de § G3**, cuando hayas comprobado que
+entras por Tailscale. En Hetzner: **Firewalls** → el del servidor (o **Create Firewall** con **Apply
+to** el servidor) → **Inbound**: borra la regla de SSH y deja TCP 80 y 443. Desde fuera,
+`nc -vz -w5 <IP pública> 22` debe agotar el tiempo.
 
 ### G3. Preparar el VPS
 
-1. En el Panel, **Configuración → Credenciales SSH**: genera una clave para este servidor (mejor una
-   por servidor) y copia su clave pública.
-2. En el VPS, como `root` (desde la consola del proveedor o por SSH antes de cerrar el 22):
+Hazlo con el 22 todavía abierto (§ G2 va al final): si algo sale mal, aún puedes entrar a arreglarlo.
+
+1. **Tu usuario de respaldo.** El script desactiva el root por SSH. En el VPS, como `root`, crea un
+   usuario tuyo con sudo y tu clave, y comprueba en **otra terminal** que entra y que `sudo whoami`
+   responde `root`:
 
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/juveniltri/vicagr-panel/master/scripts/preparar-servidor.sh
+   adduser <usuario>             # la contraseña solo sirve para sudo: el SSH va con clave
+   usermod -aG sudo <usuario>
+   install -d -m 700 -o <usuario> -g <usuario> /home/<usuario>/.ssh
+   install -m 600 -o <usuario> -g <usuario> /root/.ssh/authorized_keys /home/<usuario>/.ssh/authorized_keys
+   ```
+
+   No lo metas en el grupo `docker`: equivale a root sin contraseña. Usa `sudo docker …`.
+
+2. **La clave del Panel.** El Panel no genera claves: créala en tu ordenador, una por servidor y sin
+   contraseña (el Panel no tiene quien la teclee):
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "vicagr-panel <servidor>" -f ~/panel-<servidor>
+   ```
+
+   En **Configuración → Credenciales SSH**, añádela: en **Clave pública**, el contenido de
+   `~/panel-<servidor>.pub`, y en **Clave privada**, el de `~/panel-<servidor>` entero (con las líneas
+   `BEGIN` y `END`). Después borra los dos ficheros (o guarda la privada en vuestro gestor de
+   contraseñas). Es distinta de tu clave personal: así se puede retirar una sin tocar la otra.
+
+3. **El script**, en el VPS como `root` (o con `sudo`). Descárgalo de la versión de tu Panel
+   (`vX.Y.Z`, el `PANEL_VERSION` de su `.env`; un Panel de desarrollo usa `develop`):
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/juveniltri/vicagr-panel/vX.Y.Z/scripts/preparar-servidor.sh
    less preparar-servidor.sh   # léelo antes de ejecutarlo
-   bash preparar-servidor.sh "ssh-ed25519 AAAA… vicagr-panel"
+   bash preparar-servidor.sh "<contenido de ~/panel-<servidor>.pub>" --permitir <usuario>
    ```
 
    Opciones: `--sin-tailscale` (la clave vale desde cualquier IP) y `--permitir <usuario>` (otro
-   usuario que pueda seguir entrando por SSH; sin él, solo `vicagr`).
+   usuario que pueda seguir entrando por SSH; sin él, solo `vicagr`). **Apunta la huella** que muestra
+   al final: la pide § G4.
+
+4. Comprueba que entras con tu usuario **por la IP de Tailscale** y que `sudo` funciona. Solo
+   entonces cierra el 22 (§ G2).
 
 El script se puede repetir. Instala Docker con compose, git y fail2ban. Crea el usuario `vicagr` sin
 contraseña ni sudo, en el grupo `docker`. Crea `/var/vicagr/{repos,traefik/dynamic,traefik/static}`
@@ -1048,7 +1093,8 @@ el root y las contraseñas, y deja entrar solo a `vicagr`. Al final muestra la h
 **Configuración → Servidores → + Servidor**: nombre, host (la IP de Tailscale), puerto 22, usuario
 `vicagr` y la clave del paso G3. **Leer la host key** muestra la huella que presenta el servidor:
 acéptala solo si coincide con la que mostró el script. Si el servidor cambia de host key (por ejemplo,
-al reinstalarlo), el Panel deja de conectar hasta que aceptes la nueva a mano.
+al reinstalarlo), el Panel deja de conectar hasta que aceptes la nueva a mano. Si no apuntaste la
+huella, en el VPS: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
 **Probar conexión** comprueba, por orden, la conexión, Docker, compose, git y que puede escribir en
 `/var/vicagr`. Se para en el primer paso que falla y dice qué hacer.
