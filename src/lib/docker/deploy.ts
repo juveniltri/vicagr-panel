@@ -152,6 +152,17 @@ export async function ensureRepo(
   }
 }
 
+// Only the Proyecto's branch: with many branches or tags, fetching everything
+// is most of the git time. Not shallow: rollbacks check out older commits and a
+// remote Servidor receives the history by push.
+const traerRama = (dir: string, rama: string) => [
+  "-C",
+  dir,
+  "fetch",
+  "origin",
+  `+refs/heads/${rama}:refs/remotes/origin/${rama}`,
+];
+
 export async function prepararRepo(
   repoUrl: string,
   repoDir: string,
@@ -160,7 +171,7 @@ export async function prepararRepo(
 ): Promise<void> {
   const opts = { env: gitEnv };
   await ensureRepo(repoUrl, repoDir, gitEnv);
-  await execFileAsync("git", ["-C", repoDir, "fetch", "origin"], opts);
+  await execFileAsync("git", traerRama(repoDir, rama), opts);
   await execFileAsync(
     "git",
     ["-C", repoDir, "checkout", "-B", rama, `origin/${rama}`],
@@ -270,48 +281,57 @@ async function resolverComando(
   return campo === "build" ? "npm run build" : "npm start";
 }
 
+// Install scripts (prisma generate, node-gyp…) and workspaces need the code in
+// place before `npm ci`; a husky `prepare` does not.
+async function instalaSinCodigo(repoDir: string): Promise<boolean> {
+  let pkg: { workspaces?: unknown; scripts?: Record<string, string> };
+  try {
+    pkg = JSON.parse(await readFile(`${repoDir}/package.json`, "utf-8"));
+  } catch {
+    return true;
+  }
+  const s = pkg.scripts ?? {};
+  return !(
+    pkg.workspaces ||
+    s.preinstall ||
+    s.install ||
+    s.postinstall ||
+    (s.prepare && !/^husky(\s|$)/.test(s.prepare.trim()))
+  );
+}
+
 function generarDockerfileNodejs(
   buildCmd: string,
   startCmd: string,
   puerto: number,
-  hasBuildVars?: boolean,
+  hasBuildVars: boolean,
+  instalarAntes: boolean,
 ): string {
-  if (hasBuildVars) {
-    // Multi-stage: build vars go into builder via .env.local (auto-loaded by Next.js/dotenv).
-    // Runner copies the final state of /app after the build + rm, so .env.local is not in
-    // the deployed image. Builder intermediate layers still have it but are not deployed.
-    return [
-      "FROM node:22-alpine AS builder",
-      "WORKDIR /app",
-      // python3/make/g++: dependencias nativas (better-sqlite3, sharp, bcrypt...) sin
-      // binario prebuilt para node:22-alpine caen a node-gyp, que necesita este toolchain.
-      "RUN apk add --no-cache python3 make g++",
-      "COPY . .",
-      "RUN npm ci",
-      `RUN ${buildCmd} && rm -f .env.local`,
-      "",
-      "FROM node:22-alpine AS runner",
-      "WORKDIR /app",
-      "ENV NODE_ENV=production",
-      "COPY --from=builder --chown=node:node /app .",
-      // Not root: a bug in the app must not be root on its files and volumes.
-      "USER node",
-      `EXPOSE ${puerto}`,
-      // The exec form is JSON: quotes in the command must be escaped.
-      `CMD ["sh", "-c", ${JSON.stringify(startCmd)}]`,
-    ].join("\n");
-  }
-
+  // The npm cache survives between builds: a new dependency downloads only itself.
+  const npmCi = "RUN --mount=type=cache,target=/root/.npm npm ci";
+  // Multi-stage: build vars go into builder via .env.local (auto-loaded by Next.js/dotenv).
+  // Runner copies the final state of /app after the build + rm, so .env.local is not in
+  // the deployed image, and neither is the toolchain.
   return [
-    "FROM node:22-alpine",
+    "FROM node:22-alpine AS builder",
     "WORKDIR /app",
+    // python3/make/g++: dependencias nativas (better-sqlite3, sharp, bcrypt...) sin
+    // binario prebuilt para node:22-alpine caen a node-gyp, que necesita este toolchain.
     "RUN apk add --no-cache python3 make g++",
-    "COPY . .",
-    "RUN npm ci",
-    `RUN ${buildCmd}`,
-    "RUN chown -R node:node /app",
+    // Dependencies first: that layer is reused until package*.json changes.
+    ...(instalarAntes
+      ? ["COPY package*.json ./", npmCi, "COPY . ."]
+      : ["COPY . .", npmCi]),
+    `RUN ${buildCmd}${hasBuildVars ? " && rm -f .env.local" : ""}`,
+    "",
+    "FROM node:22-alpine AS runner",
+    "WORKDIR /app",
+    "ENV NODE_ENV=production",
+    "COPY --from=builder --chown=node:node /app .",
+    // Not root: a bug in the app must not be root on its files and volumes.
     "USER node",
     `EXPOSE ${puerto}`,
+    // The exec form is JSON: quotes in the command must be escaped.
     `CMD ["sh", "-c", ${JSON.stringify(startCmd)}]`,
   ].join("\n");
 }
@@ -394,9 +414,12 @@ export const TIEMPOS_SALUD = {
 async function esperarContenedoresSanos(
   projectSlug: string,
   destino: Destino,
+  // Nothing (re)started: there is no fresh start to watch, one look is enough.
+  observar: boolean,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const observacionMs = observar ? TIEMPOS_SALUD.observacionMs : 0;
   const { docker } = destino;
   const inicio = Date.now();
   const nombre = (c: { Labels?: Record<string, string>; Id: string }) =>
@@ -435,7 +458,7 @@ async function esperarContenedoresSanos(
       c.Status?.includes("(health: starting)"),
     );
     const transcurrido = Date.now() - inicio;
-    if (!arrancando && transcurrido >= TIEMPOS_SALUD.observacionMs) return;
+    if (!arrancando && transcurrido >= observacionMs) return;
     if (arrancando && transcurrido >= TIEMPOS_SALUD.maximoMs)
       throw new Error(
         `El Servicio «${nombre(arrancando)}» sigue sin estar sano tras ${Math.round(TIEMPOS_SALUD.maximoMs / 1000)} s`,
@@ -491,6 +514,9 @@ function generarDockerComposeConBuild(params: {
         "      timeout: 5s",
         "      retries: 12",
         "      start_period: 20s",
+        // Every 2 s while starting: Traefik routes to it as soon as it is
+        // listening, not a whole interval later. Docker Engine 25+.
+        "      start_interval: 2s",
       ]
     : [];
   return [
@@ -588,11 +614,7 @@ function spawnDockerCompose(
 // Every build leaves the previous image untagged and adds build cache; without
 // pruning the VPS disk fills up. Rollback rebuilds from the commit, so the old
 // images are not needed; cache used in the last week is kept for fast builds.
-async function limpiarDisco(
-  destino: Destino,
-  onLog?: (line: string) => void,
-): Promise<void> {
-  onLog?.("→ Liberando espacio (imágenes sin uso y caché de build antigua)...");
+async function limpiarDisco(destino: Destino): Promise<void> {
   try {
     for (const args of [
       ["image", "prune", "-f"],
@@ -604,6 +626,15 @@ async function limpiarDisco(
   } catch (err) {
     log.warn({ err }, "No se pudo liberar espacio tras el deploy");
   }
+}
+
+const limpiezasEnCurso = new Set<string>();
+
+function limpiarDiscoEnSegundoPlano(destino: Destino): void {
+  const clave = destino.servidorId ?? "local";
+  if (limpiezasEnCurso.has(clave)) return;
+  limpiezasEnCurso.add(clave);
+  void limpiarDisco(destino).finally(() => limpiezasEnCurso.delete(clave));
 }
 
 // As root in a helper container: the files belong to the app's user, which the
@@ -804,6 +835,36 @@ async function enviarAlServidor(
   await enServidor('git -C "$1" checkout -q -f --detach "$2"', repoDir, sha);
 }
 
+const segundos = (ms: number) =>
+  `${(ms / 1000).toLocaleString("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+
+// Each "→ …..." line starts a phase. The summary says where a slow deploy
+// spends its time.
+function medirFases(log?: (line: string) => void) {
+  const inicio = Date.now();
+  const fases: Array<{ nombre: string; desde: number }> = [];
+  return {
+    onLog:
+      log &&
+      ((linea: string) => {
+        const fase = /^→ (.+?)\.\.\.$/.exec(linea);
+        if (fase) fases.push({ nombre: fase[1], desde: Date.now() });
+        log(linea);
+      }),
+    resumen() {
+      if (!log) return;
+      const ahora = Date.now();
+      const partes = fases.map(
+        (f, i) =>
+          `${f.nombre} ${segundos((fases[i + 1]?.desde ?? ahora) - f.desde)}`,
+      );
+      log(
+        `⏱ Tiempos: ${[...partes, `total ${segundos(ahora - inicio)}`].join(" · ")}`,
+      );
+    },
+  };
+}
+
 export async function deployProyecto(params: {
   tipo: string;
   repoUrl?: string | null;
@@ -843,9 +904,10 @@ export async function deployProyecto(params: {
     dockerfilePath,
     buildCommand,
     startCommand,
-    onLog,
     signal,
   } = params;
+  const fases = medirFases(params.onLog);
+  const { onLog } = fases;
   const volumenes = params.volumenes ?? [];
   const destino = params.destino ?? destinoLocal;
 
@@ -882,11 +944,23 @@ export async function deployProyecto(params: {
 
       if (sha) {
         onLog?.(`→ Haciendo checkout de ${sha}...`);
-        await execFileAsync("git", ["-C", dirGit, "fetch", "origin"], opts);
+        await execFileAsync("git", traerRama(dirGit, rama), opts);
+        // A rollback to a commit outside the branch (another branch, or lost
+        // in a force push) still works, fetching everything.
+        const enRama = await execFileAsync(
+          "git",
+          ["-C", dirGit, "cat-file", "-e", `${sha}^{commit}`],
+          opts,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (!enRama)
+          await execFileAsync("git", ["-C", dirGit, "fetch", "origin"], opts);
         await execFileAsync("git", ["-C", dirGit, "checkout", sha], opts);
       } else {
         onLog?.(`→ Actualizando rama ${rama}...`);
-        await execFileAsync("git", ["-C", dirGit, "fetch", "origin"], opts);
+        await execFileAsync("git", traerRama(dirGit, rama), opts);
         await execFileAsync(
           "git",
           ["-C", dirGit, "checkout", "-B", rama, `origin/${rama}`],
@@ -1020,7 +1094,13 @@ export async function deployProyecto(params: {
 
       await ficheros.escribir(
         dfGenerado,
-        generarDockerfileNodejs(buildCmd, startCmd, puerto, hasBuildVars),
+        generarDockerfileNodejs(
+          buildCmd,
+          startCmd,
+          puerto,
+          hasBuildVars,
+          await instalaSinCodigo(dirGit),
+        ),
       );
       // BuildKit uses <Dockerfile>.dockerignore instead of the context's own,
       // so the repo's rules are merged in. `COPY . .` would otherwise ship .git.
@@ -1135,7 +1215,13 @@ export async function deployProyecto(params: {
       }
     }
 
-    await esperarContenedoresSanos(projectSlug, destino, onLog, signal);
+    await esperarContenedoresSanos(
+      projectSlug,
+      destino,
+      /\bStarted\b/.test(output),
+      onLog,
+      signal,
+    );
 
     onLog?.("→ Conectando red y proxy...");
     await asegurarRedCliente(clienteSlug, destino);
@@ -1150,11 +1236,14 @@ export async function deployProyecto(params: {
       destino,
     );
 
-    await limpiarDisco(destino, onLog);
+    // In the background: with a large build cache the prune takes long and
+    // the deploy is already done.
+    limpiarDiscoEnSegundoPlano(destino);
 
     onLog?.("✓ Deploy completado");
     return { output, sha: capturedSha };
   } finally {
+    fases.resumen();
     await limpiar();
   }
 }

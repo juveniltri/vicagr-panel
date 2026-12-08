@@ -214,10 +214,12 @@ describe("deployProyecto", () => {
         env: expect.objectContaining({ DOCKER_BUILDKIT: "1" }),
       }),
     );
-    expect(mockExecFile).toHaveBeenCalledWith(
-      "ssh",
-      ["hetzner-1", "docker", "image", "prune", "-f"],
-      expect.any(Function),
+    await vi.waitFor(() =>
+      expect(mockExecFile).toHaveBeenCalledWith(
+        "ssh",
+        ["hetzner-1", "docker", "image", "prune", "-f"],
+        expect.any(Function),
+      ),
     );
     expect(mockExecFile).not.toHaveBeenCalledWith(
       "docker",
@@ -1349,6 +1351,37 @@ describe("deployProyecto — limpieza de disco", () => {
   it("tras un deploy correcto borra las imágenes sin uso y la caché de build de más de 7 días", async () => {
     await deployProyecto(baseParams);
 
+    await vi.waitFor(() =>
+      expect(llamadasDocker()).toEqual([
+        "image prune -f",
+        "builder prune -f --filter until=168h",
+      ]),
+    );
+  });
+
+  // With a lot of build cache the prune takes long, and the deploy is
+  // already done: it must not hold the result back.
+  it("el deploy termina sin esperar a la limpieza, y no se lanzan dos a la vez", async () => {
+    const pendientes: Array<() => void> = [];
+    mockExecFile.mockImplementation(
+      (
+        cmd: string,
+        _args: string[],
+        cb: (err: null, stdout: string, stderr: string) => void,
+      ) =>
+        cmd === "docker"
+          ? pendientes.push(() => cb(null, "", ""))
+          : cb(null, "", ""),
+    );
+
+    await deployProyecto(baseParams);
+    await deployProyecto(baseParams);
+
+    expect(llamadasDocker()).toEqual(["image prune -f"]);
+    while (pendientes.length) {
+      pendientes.shift()!();
+      await new Promise((r) => setImmediate(r));
+    }
     expect(llamadasDocker()).toEqual([
       "image prune -f",
       "builder prune -f --filter until=168h",
@@ -1859,7 +1892,7 @@ describe("deployProyecto — Volúmenes dentro del clon", () => {
       expect.arrayContaining([
         `init ${repo}`,
         `-C ${repo} remote add origin https://github.com/org/repo`,
-        `-C ${repo} fetch origin`,
+        `-C ${repo} fetch origin +refs/heads/main:refs/remotes/origin/main`,
       ]),
     );
   });
@@ -2089,6 +2122,9 @@ describe("deployProyecto — Node.js sin root", () => {
         "      timeout: 5s",
         "      retries: 12",
         "      start_period: 20s",
+        // Checked every 2 s while starting: Traefik routes to it as soon as
+        // it answers, not after a whole interval.
+        "      start_interval: 2s",
       ].join("\n"),
     );
   });
@@ -2155,4 +2191,253 @@ describe("deployProyecto — Node.js sin root", () => {
       expect(chowns()).toHaveLength(0);
     },
   );
+});
+
+describe("deployProyecto — deploys más rápidos", () => {
+  const dir = "/var/vicagr/repos/acme/web-app";
+  const llamadasGit = () =>
+    mockExecFile.mock.calls
+      .filter(([cmd]) => cmd === "git")
+      .map(([, args]) => args as string[]);
+  const fetches = () => llamadasGit().filter((a) => a[2] === "fetch");
+  const responderGit = (
+    responder: (args: string[]) => Error | string = () => "",
+  ) =>
+    mockExecFile.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        const r = responder(args);
+        if (r instanceof Error) return cb(r, "", "");
+        if (args[2] === "rev-parse" && args[3] === "HEAD")
+          return cb(null, "abc1234def\n", "");
+        cb(null, r, "");
+      },
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(TIEMPOS_SALUD, sinEspera);
+    mockWriteFile.mockResolvedValue(undefined);
+    mockMkdir.mockResolvedValue(undefined);
+    mockReadFile.mockResolvedValue("");
+    mockUnlink.mockResolvedValue(undefined);
+    mockListContainers.mockResolvedValue([]);
+    mockGetNetwork.mockReturnValue({ connect: mockConnect });
+    mockSpawn.mockImplementation(() => makeSpawnResult(0));
+    responderGit();
+  });
+
+  describe("git", () => {
+    it("trae solo la rama del Proyecto, no todo el repositorio", async () => {
+      await deployProyecto(baseParams);
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+      ]);
+    });
+
+    it("con sha: si está en la rama no hace falta nada más", async () => {
+      await deployProyecto({ ...baseParams, sha: "deadbeef" });
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+      ]);
+      expect(llamadasGit()).toContainEqual([
+        "-C",
+        dir,
+        "cat-file",
+        "-e",
+        "deadbeef^{commit}",
+      ]);
+    });
+
+    // A rollback to a commit of another branch, or one the branch lost in a
+    // force push.
+    it("con sha que no está en la rama trae todo el repositorio", async () => {
+      responderGit((a) => (a[2] === "cat-file" ? new Error("no existe") : ""));
+
+      await deployProyecto({ ...baseParams, sha: "deadbeef" });
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+        ["-C", dir, "fetch", "origin"],
+      ]);
+      expect(llamadasGit()).toContainEqual(["-C", dir, "checkout", "deadbeef"]);
+    });
+  });
+
+  describe("tiempos", () => {
+    it("al terminar escribe cuánto tardó cada fase y el total", async () => {
+      const onLog = vi.fn();
+
+      await deployProyecto({ ...baseParams, onLog });
+
+      const lineas = onLog.mock.calls.map(([l]) => l as string);
+      const tiempos = lineas.find((l) => l.startsWith("⏱ "));
+      expect(tiempos).toMatch(
+        /^⏱ Tiempos: Repositorio ya clonado, actualizando \d+,\d s · Actualizando rama main \d+,\d s · .*Construyendo e iniciando contenedores \d+,\d s · .* · total \d+,\d s$/,
+      );
+      expect(lineas.indexOf(tiempos!)).toBeGreaterThan(
+        lineas.indexOf("✓ Deploy completado"),
+      );
+    });
+
+    it("también si el deploy falla", async () => {
+      const onLog = vi.fn();
+      mockSpawn.mockImplementation(() => makeSpawnResult(1));
+
+      await expect(deployProyecto({ ...baseParams, onLog })).rejects.toThrow();
+
+      expect(onLog).toHaveBeenCalledWith(
+        expect.stringMatching(/^⏱ Tiempos: .* · total \d+,\d s$/),
+      );
+    });
+  });
+
+  describe("espera tras arrancar", () => {
+    const conSalida = (texto: string) => () => ({
+      stdout: {
+        on: vi.fn((ev: string, cb: (c: Buffer) => void) =>
+          ev === "data" ? cb(Buffer.from(texto)) : undefined,
+        ),
+      },
+      stderr: { on: vi.fn() },
+      on: vi.fn(
+        (ev: string, cb: (arg: unknown) => void) =>
+          ev === "close" && setImmediate(() => cb(0)),
+      ),
+    });
+    const comprobaciones = () =>
+      mockListContainers.mock.calls.filter(([o]) => {
+        const opts = o as { all?: boolean; filters?: { label?: string[] } };
+        return (
+          !!opts.all &&
+          !!opts.filters?.label?.[0]?.startsWith("com.docker.compose.project=")
+        );
+      }).length;
+
+    beforeEach(() => {
+      Object.assign(TIEMPOS_SALUD, { observacionMs: 40, intervaloMs: 5 });
+    });
+
+    it("si Compose no arrancó ningún contenedor, comprueba una vez y sigue", async () => {
+      mockSpawn.mockImplementation(
+        conSalida(" Container acme-web-app-app-1  Running\n"),
+      );
+
+      await deployProyecto(baseParams);
+
+      expect(comprobaciones()).toBe(1);
+    });
+
+    it("si arrancó alguno, lo observa un rato por si se cae", async () => {
+      mockSpawn.mockImplementation(
+        conSalida(
+          " Container acme-web-app-app-1  Recreated\n Container acme-web-app-app-1  Started\n",
+        ),
+      );
+
+      await deployProyecto(baseParams);
+
+      expect(comprobaciones()).toBeGreaterThan(1);
+    });
+  });
+
+  describe("Dockerfile de Node.js", () => {
+    const nodejs = { ...baseParams, tipo: "nodejs" };
+    const dockerfile = () =>
+      (
+        mockWriteFile.mock.calls.find(
+          ([ruta]) =>
+            ruta === "/var/vicagr/repos/acme/.panel/web-app.Dockerfile",
+        )?.[1] as string
+      ).split("\n");
+    const conPackageJson = (pkg: object) =>
+      mockReadFile.mockImplementation(async (ruta: string) =>
+        String(ruta).endsWith("package.json") ? JSON.stringify(pkg) : "",
+      );
+    const NPM_CI = "RUN --mount=type=cache,target=/root/.npm npm ci";
+
+    it("instala las dependencias antes de copiar el código, con caché de npm", async () => {
+      conPackageJson({ scripts: { build: "next build", start: "next start" } });
+
+      await deployProyecto(nodejs);
+
+      const l = dockerfile();
+      expect(l.indexOf("COPY package*.json ./")).toBeGreaterThan(-1);
+      expect(l.indexOf(NPM_CI)).toBeGreaterThan(
+        l.indexOf("COPY package*.json ./"),
+      );
+      expect(l.indexOf("COPY . .")).toBeGreaterThan(l.indexOf(NPM_CI));
+      expect(l).not.toContain("RUN npm ci");
+    });
+
+    it.each([
+      ["postinstall", { scripts: { postinstall: "prisma generate" } }],
+      ["preinstall", { scripts: { preinstall: "node check.js" } }],
+      ["install", { scripts: { install: "node-gyp rebuild" } }],
+      ["prepare", { scripts: { prepare: "npm run build:lib" } }],
+      ["workspaces", { workspaces: ["packages/*"] }],
+    ])(
+      "con %s copia todo antes de instalar: la instalación necesita el código",
+      async (_, pkg) => {
+        conPackageJson(pkg);
+
+        await deployProyecto(nodejs);
+
+        const l = dockerfile();
+        expect(l).not.toContain("COPY package*.json ./");
+        expect(l.indexOf("COPY . .")).toBeLessThan(l.indexOf(NPM_CI));
+      },
+    );
+
+    it("un prepare de husky no impide instalar antes de copiar", async () => {
+      conPackageJson({ scripts: { prepare: "husky" } });
+
+      await deployProyecto(nodejs);
+
+      expect(dockerfile()).toContain("COPY package*.json ./");
+    });
+
+    // Without a repo commit (no GIT_SHA_SHORT) it used to be a single stage
+    // with a chown -R that duplicated node_modules in another layer.
+    it("sin variables de build también separa construir de ejecutar, sin chown -R", async () => {
+      mockExecFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          cb: (err: null, stdout: string, stderr: string) => void,
+        ) => cb(null, "", ""),
+      );
+
+      await deployProyecto(nodejs);
+
+      const l = dockerfile();
+      expect(l).toContain("FROM node:22-alpine AS runner");
+      expect(l).toContain("COPY --from=builder --chown=node:node /app .");
+      expect(l.join("\n")).not.toContain("chown -R");
+      expect(l).toContain("RUN npm run build");
+    });
+  });
 });
