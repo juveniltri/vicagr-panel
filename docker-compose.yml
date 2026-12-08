@@ -19,7 +19,6 @@ volumes:
   letsencrypt:
 
 services:
-
   # ── Traefik — proxy inverso + SSL automático ─────────────────────────────────
   traefik:
     # Fixed version: an upgrade is a decision, not a side effect of a restart.
@@ -125,6 +124,9 @@ services:
       - /:/hostroot:ro,rslave
     group_add:
       - "${DOCKER_GID}"
+      # Grupo vicagr-copias del host: quien recoge las copias locales las lee
+      # sin 777 (production.md § «Recoger las copias desde otra máquina»)
+      - "${BACKUPS_GID:-1500}"
     # Liveness only: any answer from /api/health counts, including its 503.
     # Traefik stops routing to an unhealthy container, so a failing check
     # (Traefik, certificates) must not lock us out of the panel.

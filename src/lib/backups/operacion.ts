@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { actualizarEstado } from "./estado";
 
 export const LIMITE_MS = 60 * 60 * 1000;
 export const MOTIVO_LIMITE = "Cancelado: superó 60 minutos";
@@ -38,11 +39,15 @@ const global = globalThis as unknown as { operacionBackup?: AbortController };
 export function tomarOperacion(): AbortController {
   if (global.operacionBackup) throw new OperacionEnCurso();
   global.operacionBackup = new AbortController();
+  // Copies, restores and prunes all hold this lock: estado.json follows it.
+  void actualizarEstado(true);
   return global.operacionBackup;
 }
 
 export function soltarOperacion(): void {
+  if (!global.operacionBackup) return;
   global.operacionBackup = undefined;
+  void actualizarEstado(false);
 }
 
 // The lock stays taken: the operation releases it once its processes stop.
@@ -80,5 +85,7 @@ export async function limpiarBackupsHuerfanos(motivo: string): Promise<number> {
     where: { resultado: "en_curso" },
     data: { resultado: "error", error: motivo },
   });
+  // A copy cut by the restart left copiaEnCurso: true behind.
+  await actualizarEstado(false);
   return count;
 }

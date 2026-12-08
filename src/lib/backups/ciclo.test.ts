@@ -73,7 +73,8 @@ import {
   tomarOperacion,
 } from "./operacion";
 
-const config = { clave: "c", destino: { tipo: "s3" } };
+const RET = { diarias: 5, semanales: 2, mensuales: 3 };
+const config = { clave: "c", destino: { tipo: "s3" }, retencion: RET };
 const valida: Deteccion = {
   valida: true,
   elementos: [
@@ -224,6 +225,8 @@ describe("iniciarCicloDiario", () => {
       m.retencion.mock.invocationCallOrder[0]!,
     );
     expect(m.podar).toHaveBeenCalledTimes(1);
+    expect(m.retencion).toHaveBeenCalledWith(expect.anything(), RET);
+    expect(m.retencionProyectos).toHaveBeenCalledWith(expect.anything(), RET);
     expect(m.notificar).not.toHaveBeenCalled();
   });
 

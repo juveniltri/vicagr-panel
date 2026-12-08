@@ -7,6 +7,7 @@ const a = vi.hoisted(() => ({
   lanzarCopiaBackupAction: vi.fn(),
   obtenerKitBackupAction: vi.fn(),
   guardarProgramacionBackupAction: vi.fn(),
+  guardarRetencionBackupAction: vi.fn(),
   confirmarClaveBackupAction: vi.fn(),
   guardarDestinoBackupAction: vi.fn(),
   restaurarBackupAction: vi.fn(),
@@ -28,6 +29,7 @@ import type {
 const lista: ConfiguracionBackupVista = {
   habilitado: true,
   hora: 3,
+  retencion: { diarias: 7, semanales: 4, mensuales: 6 },
   tipoDestino: "s3",
   s3: {
     endpoint: "https://s3.x",
@@ -335,5 +337,43 @@ describe("ConfiguracionBackups", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("retención", () => {
+    it("muestra la retención guardada", () => {
+      renderizar();
+      expect(screen.getByLabelText("Diarias")).toHaveValue(7);
+      expect(screen.getByLabelText("Semanales")).toHaveValue(4);
+      expect(screen.getByLabelText("Mensuales")).toHaveValue(6);
+    });
+
+    it("guarda la retención cambiada y avisa", async () => {
+      a.guardarRetencionBackupAction.mockResolvedValue(undefined);
+      renderizar();
+      const mensuales = screen.getByLabelText("Mensuales");
+      await userEvent.clear(mensuales);
+      await userEvent.type(mensuales, "12");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Guardar retención" }),
+      );
+      expect(a.guardarRetencionBackupAction).toHaveBeenCalledWith({
+        diarias: 7,
+        semanales: 4,
+        mensuales: 12,
+      });
+      expect(await screen.findByText("Retención guardada")).toBeInTheDocument();
+      expect(a.refresh).toHaveBeenCalled();
+    });
+
+    it("si el servidor la rechaza, muestra el motivo", async () => {
+      a.guardarRetencionBackupAction.mockResolvedValue({
+        error: "Diarias: mínimo 1",
+      });
+      renderizar();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Guardar retención" }),
+      );
+      expect(await screen.findByText("Diarias: mínimo 1")).toBeInTheDocument();
+    });
   });
 });

@@ -18,7 +18,23 @@ export type DestinoResuelto =
     }
   | { tipo: "local"; ruta: string };
 
-export type ConfigResuelta = { destino: DestinoResuelto; clave: string };
+// How many scheduled copies stay: the newest of each day, week and month.
+export type Retencion = {
+  diarias: number;
+  semanales: number;
+  mensuales: number;
+};
+export const RETENCION_POR_DEFECTO: Retencion = {
+  diarias: 7,
+  semanales: 4,
+  mensuales: 6,
+};
+
+export type ConfigResuelta = {
+  destino: DestinoResuelto;
+  clave: string;
+  retencion: Retencion;
+};
 
 export function urlRepositorio(destino: DestinoResuelto): string {
   if (destino.tipo === "s3") {
@@ -33,7 +49,7 @@ export function urlRepositorio(destino: DestinoResuelto): string {
 // Secrets travel only in the environment: process arguments are visible to
 // anyone who can list processes in the container.
 export function entornoRestic(
-  config: ConfigResuelta,
+  config: Pick<ConfigResuelta, "destino" | "clave">,
   rutas: { cacheDir: string; knownHosts: string; ficheroClaveSsh: string },
 ): { env: Record<string, string>; args: string[] } {
   const { destino } = config;

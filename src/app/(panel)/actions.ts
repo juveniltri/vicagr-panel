@@ -675,6 +675,21 @@ export async function guardarProgramacionBackupAction(
   }
 }
 
+export async function guardarRetencionBackupAction(retencion: {
+  diarias: number;
+  semanales: number;
+  mensuales: number;
+}) {
+  try {
+    const api = await createServerCaller();
+    await api.backups.guardarRetencion(retencion);
+  } catch (err) {
+    return {
+      error: parseTRPCError(err, "No se pudo guardar la retención"),
+    };
+  }
+}
+
 export async function lanzarCopiaBackupAction() {
   try {
     const api = await createServerCaller();

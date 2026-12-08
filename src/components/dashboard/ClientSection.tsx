@@ -114,6 +114,9 @@ export function ClientSection({
               <tr className="text-left text-text-muted">
                 <th className="px-5 py-2.5 font-medium">Proyecto</th>
                 <th className="px-3 py-2.5 font-medium">Tipo</th>
+                {conServidores && (
+                  <th className="px-3 py-2.5 font-medium">Servidor</th>
+                )}
                 <th className="px-3 py-2.5 font-medium">Dominio</th>
                 <th className="px-3 py-2.5 font-medium">Commit</th>
                 <th className="px-3 py-2.5 font-medium">Último deploy</th>

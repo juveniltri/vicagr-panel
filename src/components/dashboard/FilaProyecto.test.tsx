@@ -67,12 +67,22 @@ function renderFila(p: ProyectoResumen = base, conServidores = false) {
 beforeEach(() => vi.clearAllMocks());
 
 describe("FilaProyecto", () => {
-  it("con servidores dados de alta dice dónde está desplegado", () => {
+  it("con servidores dados de alta, el servidor va en su propia celda como texto", () => {
     renderFila(
       { ...base, servidor: { nombre: "vps-prod", sinConexion: false } },
       true,
     );
-    expect(screen.getByTitle("Desplegado en vps-prod")).toBeInTheDocument();
+    const celdas = screen.getAllByRole("cell");
+    expect(celdas[2]).toHaveTextContent(/^vps-prod$/);
+    const texto = screen.getByTitle("Desplegado en vps-prod");
+    expect(texto).not.toHaveClass("border");
+    // Not repeated under the name.
+    expect(celdas[0]).not.toHaveTextContent("vps-prod");
+  });
+
+  it("un Proyecto local dice local en esa celda", () => {
+    renderFila(base, true);
+    expect(screen.getAllByRole("cell")[2]).toHaveTextContent(/^local$/);
   });
 
   it("sin servidores no muestra la etiqueta: todo es local", () => {

@@ -11,6 +11,9 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+const { mockEstado } = vi.hoisted(() => ({ mockEstado: vi.fn() }));
+vi.mock("./estado", () => ({ actualizarEstado: mockEstado }));
+
 import {
   MOTIVO_LIMITE,
   OperacionEnCurso,
@@ -36,6 +39,20 @@ describe("operación única", () => {
     soltarOperacion();
     expect(hayOperacionEnCurso()).toBe(false);
     expect(() => tomarOperacion()).not.toThrow();
+  });
+});
+
+describe("estado.json", () => {
+  it("sigue al bloqueo: en curso al tomarlo, libre al soltarlo", () => {
+    soltarOperacion();
+    mockEstado.mockClear();
+    tomarOperacion();
+    expect(mockEstado).toHaveBeenLastCalledWith(true);
+    soltarOperacion();
+    expect(mockEstado).toHaveBeenLastCalledWith(false);
+    // Releasing a free lock writes nothing.
+    soltarOperacion();
+    expect(mockEstado).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -90,7 +107,8 @@ describe("limpiarBackupsHuerfanos", () => {
         error: "Interrumpido por reinicio del panel",
         finalizadoEn: expect.any(Date),
       },
-    });
+    }); // A copy cut by the restart must not stay «en curso» for the NAS.
+    expect(mockEstado).toHaveBeenCalledWith(false);
   });
 
   // Before the generic close, so these rows get the explanation instead.

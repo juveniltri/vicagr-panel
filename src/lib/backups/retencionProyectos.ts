@@ -6,6 +6,7 @@ import { hashClave } from "./comandos";
 import { cargarConfigResuelta, conRestic } from "./configuracion";
 import { detectarProyecto } from "./deteccion";
 import { motivoDeFallo, soltarOperacion, tomarOperacion } from "./operacion";
+import type { Retencion } from "./repositorio";
 import {
   listarSnapshotsProyectos,
   olvidar,
@@ -20,7 +21,7 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 const GRACIA_PURGA_MS = 30 * DIA_MS;
 
 export type PlanRetencion = {
-  olvidos: { etiquetas: string[]; politica: "7+4" | "30d" }[];
+  olvidos: { etiquetas: string[]; politica: "programadas" | "30d" }[];
   purgas: string[];
 };
 
@@ -72,7 +73,7 @@ export function planRetencion(
       const base = [`p:${proyectoId}`, `e:${hash}`];
       plan.olvidos.push({
         etiquetas: [...base, "o:programado"],
-        politica: "7+4",
+        politica: "programadas",
       });
       for (const origen of ["manual", "antes_de_restaurar"] as const) {
         if (delElemento.some((s) => s.origen === origen)) {
@@ -88,7 +89,10 @@ export function planRetencion(
 }
 
 // Never prunes: the daily cycle runs a single prune afterwards.
-export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
+export async function aplicarRetencionProyectos(
+  r: Restic,
+  retencion: Retencion,
+): Promise<void> {
   const snaps = await listarSnapshotsProyectos(r);
   const proyectos = await prisma.proyecto.findMany({
     select: {
@@ -132,7 +136,15 @@ export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
     detectados,
     ahora: new Date(),
   });
-  const pasos = plan.olvidos.map((o) => () => olvidar(r, o));
+  const pasos = plan.olvidos.map(
+    (o) => () =>
+      olvidar(
+        r,
+        o.politica === "programadas"
+          ? { ...o, politica: o.politica, retencion }
+          : { ...o, politica: o.politica },
+      ),
+  );
   if (plan.purgas.length > 0) {
     pasos.push(() =>
       olvidar(r, { etiquetas: [], politica: "todo", ids: plan.purgas }),

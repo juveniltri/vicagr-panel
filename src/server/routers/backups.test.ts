@@ -372,6 +372,34 @@ describe("programación y operaciones", () => {
       caller().backups.guardarProgramacion({ habilitado: true, hora: 3 }),
     ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
   });
+  it("guardarRetencion guarda los tres valores", async () => {
+    await caller().backups.guardarRetencion({
+      diarias: 10,
+      semanales: 0,
+      mensuales: 12,
+    });
+    const datos = {
+      retencionDiarias: 10,
+      retencionSemanales: 0,
+      retencionMensuales: 12,
+    };
+    expect(m.configUpsert).toHaveBeenCalledWith({
+      where: { id: "default" },
+      create: { id: "default", ...datos },
+      update: datos,
+    });
+  });
+  it.each([
+    [{ diarias: 0, semanales: 4, mensuales: 6 }],
+    [{ diarias: 7, semanales: -1, mensuales: 6 }],
+    [{ diarias: 7, semanales: 4, mensuales: 61 }],
+    [{ diarias: 1.5, semanales: 4, mensuales: 6 }],
+  ])("retención fuera de rango: BAD_REQUEST %o", async (r) => {
+    await expect(caller().backups.guardarRetencion(r)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(m.configUpsert).not.toHaveBeenCalled();
+  });
   it("hora fuera de 0-23: BAD_REQUEST", async () => {
     await expect(
       caller().backups.guardarProgramacion({ habilitado: false, hora: 24 }),
@@ -430,6 +458,7 @@ describe("backups.obtenerConfiguracion", () => {
     expect(await caller().backups.obtenerConfiguracion()).toEqual({
       habilitado: false,
       hora: 3,
+      retencion: { diarias: 7, semanales: 4, mensuales: 6 },
       tipoDestino: null,
       s3: {
         endpoint: null,
@@ -488,6 +517,17 @@ describe("backups.obtenerConfiguracion", () => {
         { nombre: "—", resultado: "en_curso" },
       ],
     });
+  });
+
+  it("devuelve la retención guardada", async () => {
+    m.configFind.mockResolvedValue({
+      tipoDestino: "s3",
+      retencionDiarias: 14,
+      retencionSemanales: 0,
+      retencionMensuales: 12,
+    });
+    const c = await caller().backups.obtenerConfiguracion();
+    expect(c.retencion).toEqual({ diarias: 14, semanales: 0, mensuales: 12 });
   });
 
   it("destino local: espacio libre de la carpeta (bavail * bsize)", async () => {

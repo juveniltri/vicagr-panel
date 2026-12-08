@@ -330,7 +330,7 @@ imágenes; el texto se actualiza a mano.
 
 Configuración → Backups: destino S3 compatible, SFTP (credencial SSH del Panel) o local (`BACKUPS_LOCAL_DIR`, por defecto
 `/var/vicagr/backups`, repositorio `<dir>/restic`, aviso ámbar permanente: está en la misma VPS), copia diaria a la
-hora elegida (Europe/Madrid), 7 diarias + 4 semanales. Cada copia es un snapshot de restic con
+hora elegida (Europe/Madrid), retención 7/4/6 configurable. Cada copia es un snapshot de restic con
 `panel-db.dump` (`pg_dump -Fc`) y `traefik/` (dinámica + `acme.json`). La caché de restic y el
 `known_hosts` del destino SFTP viven en `<REPOS_DIR>/.backups/`. El kit de recuperación (repositorio
 y clave) se muestra una sola vez; sin él y sin la `ENCRYPTION_KEY` del `.env` no se recupera nada.
@@ -349,7 +349,7 @@ en otra salen como «No se copia» (solo la exterior es elemento). Cada parte es
 la clave>`, `c:<backupId>`, `o:<programado|manual|antes_de_restaurar>` (`etiquetasCopia`). Los datos se leen con un
 contenedor `vicagr-backup-*` (`busybox:1.37.0`, `tar --numeric-owner`); límites 60 min por BD y 12 h por carpeta.
 La copia diaria encadena Panel y luego cada Proyecto con `backupsHabilitados` bajo un único bloqueo (cancelable);
-sin contenedores se salta. Retención por par `(p, e)`: programadas 7 diarias + 4 semanales, manuales y previas 30 días
+sin contenedores se salta. Retención por par `(p, e)`: programadas según la configurada, manuales y previas 30 días
 (`--group-by host,paths`), un solo `prune` al final. Se purgan los de un Proyecto eliminado o un elemento
 desaparecido a los 30 días, salvo si el Proyecto tiene algún «No se copia», no hay detección válida o la BD no tiene
 Proyectos; «Borrar también sus copias ahora» al eliminar las olvida al momento. Restaurar (`restaurarProyecto.ts`):
@@ -364,6 +364,14 @@ un script por SSH, `comprobarRutaEn`) y restic lanza los dumps y el `tar` como `
 (`enDestino` en `copiarProyecto`); un servidor sin conexión deja la copia en error (`SinAccesoDocker`) y
 la retención no purga nada suyo esa noche. La copia del Panel añade `traefik/servidores/<id>/`
 (dinámica, `acme.json`, `servidor.txt`). Restaurarlos desde el Panel llega con el PR 6.
+
+**Retención y recogida:** las programadas guardan `retencionDiarias/Semanales/Mensuales` (7/4/6, Configuración →
+Backups; `argsRetencion` omite los 0 y exige una diaria). Con destino local, `estado.json` (`src/lib/backups/estado.ts`)
+sigue al bloqueo de `operacion.ts` (`copiaEnCurso`), se escribe con temporal + `rename` y `0640`; `conRestic` da
+lectura al grupo al repositorio (`abrirRepositorioAlGrupo`) para el usuario `copias` del grupo `vicagr-copias`
+(`BACKUPS_GID`, 1500; `production.md` § A12). El programador avisa una vez al día si a las 2 h de la hora no empezó la
+copia diaria (`comprobarCopiaNoEjecutada`, `avisoNoEjecutadaEn`). Los webhooks a `ntfy.sh` o `ntfy.<dominio>` van en
+texto con `Title` (RFC 2047), `Tags` y `Priority`.
 
 ---
 

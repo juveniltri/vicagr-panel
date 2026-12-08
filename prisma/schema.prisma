@@ -301,6 +301,13 @@ model ConfiguracionBackup {
   claveTag                  String?
   claveConfirmadaEn         DateTime?
   repositorioInicializadoEn DateTime?
+
+  // Scheduled copies kept: the newest of each day, week and month.
+  retencionDiarias   Int @default(7)
+  retencionSemanales Int @default(4)
+  retencionMensuales Int @default(6)
+  // Last «copia no ejecutada» warning: one per day at most.
+  avisoNoEjecutadaEn DateTime?
 }
 
 model Backup {

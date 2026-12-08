@@ -97,6 +97,21 @@ describe("ClientSection", () => {
     ).toBeInTheDocument();
   });
 
+  it("con servidores dados de alta, la tabla tiene la columna Servidor", () => {
+    render(<ClientSection cliente={cliente} conServidores />);
+    const cabeceras = screen
+      .getAllByRole("columnheader")
+      .map((c) => c.textContent);
+    expect(cabeceras.slice(0, 3)).toEqual(["Proyecto", "Tipo", "Servidor"]);
+  });
+
+  it("sin servidores no hay columna Servidor", () => {
+    render(<ClientSection cliente={cliente} />);
+    expect(
+      screen.queryByRole("columnheader", { name: "Servidor" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("renderiza una tarjeta por proyecto", () => {
     render(<ClientSection cliente={cliente} />);
     expect(screen.getByText("web-app")).toBeInTheDocument();
