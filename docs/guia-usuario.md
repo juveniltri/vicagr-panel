@@ -274,8 +274,10 @@ de Traefik fuera de la VPS.
    y, en unos segundos, «Correcta».
 
 Cada copia guarda la base de datos del Panel (Proyectos, variables, usuarios, credenciales,
-historial) y la configuración de Traefik con sus certificados. Se conservan 7 copias diarias y
-4 semanales. Si una copia falla, se avisa por los canales de notificación y en el Dashboard.
+historial) y la configuración de Traefik con sus certificados, también los de cada servidor.
+Se conservan 7 copias diarias, 4 semanales y 6 mensuales; puedes cambiarlo en **Programación**
+(un 0 desactiva las semanales o las mensuales). Si una copia falla, se avisa por los canales de
+notificación y en el Dashboard; también si a las 2 h de su hora la copia del día no ha empezado.
 
 ![Destino de backups SFTP antes de guardarlo](../public/guia/backups-destino.png)
 
@@ -336,8 +338,10 @@ Necesita el destino de la tarea 8.
    pulsa **Copia ahora**: mientras dura, el botón se sustituye por **Cancelar** (pide confirmar).
    La primera copia de una carpeta grande puede tardar horas; las siguientes solo suben lo que
    cambió. Hay un límite de 60 minutos por BD y de 12 horas por carpeta.
-5. Se conservan 7 copias diarias y 4 semanales por elemento; las manuales y las previas a
-   restaurar, 30 días.
+5. Las programadas siguen la retención de Configuración → Backups (7 diarias, 4 semanales y 6
+   mensuales por defecto) por elemento; las manuales y las previas a restaurar, 30 días. Los
+   Proyectos de otro servidor también se copian; restaurarlos desde el Panel llegará más
+   adelante.
 
 ### Lo que nunca se copia
 
@@ -516,8 +520,9 @@ Según el tipo:
 Avisos al terminar cada deploy, rollback o auto-deploy, y cuando falla una copia de seguridad.
 Cada canal se activa con su casilla y muestra el resultado de su último envío.
 
-- **Webhook**: una URL que recibe el aviso. Si es de Discord o de Slack, el mensaje sale con su
-  formato.
+- **Webhook**: una URL que recibe el aviso. Si es de Discord, de Slack o de ntfy (`ntfy.sh` o un
+  servidor propio llamado `ntfy.<tu dominio>`, con el tema al final: `https://ntfy.sh/mis-avisos`),
+  el mensaje sale con su formato.
 - **Email**: servidor SMTP, puerto, usuario, contraseña, remitente y destinatario. **Enviar
   prueba** manda un correo para comprobarlo.
 - **Telegram**: el token del bot y el chat ID. El token se guarda cifrado; vacío lo mantiene.

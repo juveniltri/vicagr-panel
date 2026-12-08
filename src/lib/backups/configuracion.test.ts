@@ -7,6 +7,10 @@ const { mockFindUnique, mockEjecutarFs } = vi.hoisted(() => ({
     rm: vi.fn(),
     mkdir: vi.fn(),
     mkdtemp: vi.fn(),
+    stat: vi.fn(),
+    lstat: vi.fn(),
+    chmod: vi.fn(),
+    readdir: vi.fn(),
   },
 }));
 vi.mock("@/env", () => ({
@@ -23,6 +27,7 @@ vi.mock("@/lib/crypto", () => ({ descifrar: (v: string) => `claro(${v})` }));
 vi.mock("node:fs/promises", () => mockEjecutarFs);
 
 import {
+  abrirRepositorioAlGrupo,
   BackupsNoConfigurados,
   cargarConfigResuelta,
   conRestic,
@@ -45,6 +50,95 @@ const base = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockEjecutarFs.mkdtemp.mockResolvedValue("/tmp/vicagr-ssh-1");
+  mockEjecutarFs.stat.mockRejectedValue(new Error("ENOENT"));
+});
+
+describe("abrirRepositorioAlGrupo", () => {
+  const fs = mockEjecutarFs;
+  const carpeta = (mode: number) => ({
+    mode: 0o40000 | mode,
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+  });
+  const fichero = (mode: number) => ({
+    mode: 0o100000 | mode,
+    isDirectory: () => false,
+    isSymbolicLink: () => false,
+  });
+
+  it("si config ya es del grupo, no toca nada", async () => {
+    fs.stat.mockResolvedValue(fichero(0o440));
+    await abrirRepositorioAlGrupo("/b/restic");
+    expect(fs.stat).toHaveBeenCalledWith("/b/restic/config");
+    expect(fs.chmod).not.toHaveBeenCalled();
+  });
+
+  it("sin repositorio todavía no hace nada", async () => {
+    await abrirRepositorioAlGrupo("/b/restic");
+    expect(fs.chmod).not.toHaveBeenCalled();
+  });
+
+  it("da lectura al grupo a todo, sin escritura ni enlaces, y config al final", async () => {
+    fs.stat.mockResolvedValue(fichero(0o400));
+    const arbol: Record<string, ReturnType<typeof carpeta>> = {
+      "/b/restic": carpeta(0o700),
+      "/b/restic/data": carpeta(0o700),
+      "/b/restic/data/ab": fichero(0o400),
+      "/b/restic/keys": carpeta(0o700),
+      "/b/restic/enlace": {
+        mode: 0o120777,
+        isDirectory: () => false,
+        isSymbolicLink: () => true,
+      },
+    };
+    fs.lstat.mockImplementation(async (r: string) => arbol[r]);
+    fs.readdir.mockImplementation(
+      async (r: string) =>
+        ({
+          "/b/restic": ["config", "data", "keys", "enlace"],
+          "/b/restic/data": ["ab"],
+          "/b/restic/keys": [],
+        })[r],
+    );
+
+    await abrirRepositorioAlGrupo("/b/restic");
+
+    expect(fs.chmod.mock.calls).toEqual([
+      ["/b/restic", 0o750],
+      ["/b/restic/data", 0o750],
+      ["/b/restic/data/ab", 0o440],
+      ["/b/restic/keys", 0o750],
+      ["/b/restic/config", 0o440],
+    ]);
+  });
+
+  it("conRestic lo hace con destino local y no con los demás", async () => {
+    fs.stat.mockResolvedValue(fichero(0o440));
+    await conRestic(
+      { clave: "c", destino: { tipo: "local", ruta: "/var/vicagr/backups" } },
+      undefined,
+      async () => undefined,
+    );
+    expect(fs.stat).toHaveBeenCalledWith("/var/vicagr/backups/restic/config");
+    fs.stat.mockClear();
+    await conRestic(
+      {
+        clave: "c",
+        destino: {
+          tipo: "s3",
+          endpoint: "https://s3.x",
+          bucket: "b",
+          region: null,
+          prefijo: null,
+          accessKeyId: "a",
+          secretKey: "s",
+        },
+      },
+      undefined,
+      async () => undefined,
+    );
+    expect(fs.stat).not.toHaveBeenCalled();
+  });
 });
 
 describe("cargarConfigResuelta", () => {

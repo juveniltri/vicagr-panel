@@ -220,7 +220,45 @@ En **Configuración → Backups**:
 2. Guarda el **kit de recuperación** que aparece **y** la `ENCRYPTION_KEY` fuera de la VPS.
    Confirma en el Panel que los has guardado.
 3. Activa la copia diaria y elige la hora (Europe/Madrid). Al día siguiente, comprueba en el
-   Historial que salió bien.
+   Historial que salió bien. Si a las 2 h de esa hora la copia del día no ha empezado (por
+   ejemplo, kit sin confirmar tras cambiar de destino), llega un aviso por los canales de
+   notificación.
+4. Retención: por defecto se conservan 7 diarias, 4 semanales y 6 mensuales de las copias
+   programadas (la última de cada día, semana y mes). Cámbialo en **Programación**; un 0 en
+   semanales o mensuales las desactiva. Las manuales y las previas a restaurar duran 30 días.
+
+#### Recoger las copias desde otra máquina (NAS)
+
+Con destino local, otra máquina (un NAS en casa) puede llevarse una copia del repositorio con
+`rsync`, solo con permiso de lectura y sin `777`. En la VPS, una vez:
+
+```bash
+groupadd -g 1500 vicagr-copias                  # otro gid: ponlo en BACKUPS_GID del .env
+chown 1001:vicagr-copias /var/vicagr/backups
+chmod 2750 /var/vicagr/backups                  # setgid: lo nuevo hereda el grupo
+chgrp -R vicagr-copias /var/vicagr/backups      # lo que ya hubiera
+useradd -m -s /bin/sh -G vicagr-copias copias   # sin contraseña: solo entra con su clave
+apt-get install -y rsync                        # trae rrsync
+docker compose up -d                            # el Panel entra en el grupo (group_add)
+```
+
+En `~copias/.ssh/authorized_keys`, la clave pública del NAS limitada a leer esa carpeta:
+
+```text
+restrict,command="rrsync -ro /var/vicagr/backups" ssh-ed25519 AAAA… nas
+```
+
+El Panel da lectura al grupo al repositorio en la siguiente copia (`restic` hace lo mismo con lo
+que escribe después: ficheros `0440`, carpetas `0750`). Desde el NAS:
+
+```bash
+rsync -a copias@<vps>:/ /volume1/copias/vicagr/
+```
+
+Antes, trae y lee `estado.json` (`rsync copias@<vps>:/estado.json /tmp/`): si `copiaEnCurso` es `true`,
+espera, porque una poda a medias deja el repositorio incompleto. Trae también, por Proyecto y
+del Panel, la última copia correcta, el último intento y su resultado. Tras cada recogida, en el
+NAS: `restic -r /volume1/copias/vicagr/restic check` con la clave del kit.
 
 ### A13. Proxy
 
@@ -286,6 +324,13 @@ Las versiones anteriores a la 3.2.0 no tienen imagen publicada: para volver a un
 
 Los Proyectos redesplegados con la versión nueva siguen funcionando; vuelve a desplegarlos si
 algo de su configuración depende de la versión anterior.
+
+### B1d. A la próxima versión (servidores remotos y copias)
+
+Hay una migración (se aplica sola al arrancar). Las copias programadas pasan a conservar también
+6 mensuales: el repositorio crece algo; ajústalo en Configuración → Backups si hace falta. Para
+recoger las copias locales desde otra máquina, § A12 «Recoger las copias desde otra máquina»
+(opcional; el `group_add` del gid 1500 no hace nada si ese grupo no existe).
 
 ### B1c. A la 3.2.0 (imagen publicada, CSP estricta y secreto de webhook por Proyecto)
 

@@ -325,3 +325,73 @@ describe("enviarWebhook — caída y recuperación de un Proyecto", () => {
     expect(cuerpoEnviado().text).toContain("✅ Proyecto recuperado — ");
   });
 });
+
+describe("enviarWebhook — ntfy", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetch.mockResolvedValue({ ok: true });
+  });
+
+  const enviado = () =>
+    mockFetch.mock.calls[0]![1] as {
+      headers: Record<string, string>;
+      body: string;
+    };
+  // Headers must be Latin-1: ntfy decodes RFC 2047 for the rest.
+  const decodificar = (cabecera: string) => {
+    const m = /^=\?UTF-8\?B\?(.+)\?=$/.exec(cabecera);
+    return m ? Buffer.from(m[1], "base64").toString("utf8") : cabecera;
+  };
+
+  it.each([
+    "https://ntfy.sh/vicagr-avisos",
+    "https://ntfy.midominio.es/vicagr",
+  ])("en %s envía texto con el título en la cabecera Title", async (url) => {
+    await enviarWebhook(url, payload);
+    const { headers, body } = enviado();
+    expect(headers["Content-Type"]).toBe("text/plain; charset=utf-8");
+    expect(decodificar(headers.Title)).toBe("Deploy exito — acme / web-app");
+    expect(headers.Tags).toBe("white_check_mark");
+    expect(headers.Priority).toBeUndefined();
+    expect(body).toBe("Rama: main · Commit: abc123");
+    expect(/^[\x20-\x7e]*$/.test(headers.Title)).toBe(true);
+  });
+
+  it("un error sube la prioridad y lleva el detalle de un aviso de estado", async () => {
+    await enviarWebhook("https://ntfy.sh/t", {
+      ...payload,
+      evento: "backup",
+      resultado: "error",
+      clienteSlug: "backups",
+      proyectoNombre: "panel",
+      output: "No se pudo conectar con el servidor",
+    });
+    const { headers, body } = enviado();
+    expect(decodificar(headers.Title)).toBe("Backup error — backups / panel");
+    expect(headers.Tags).toBe("x");
+    expect(headers.Priority).toBe("high");
+    expect(body).toBe(
+      "Rama: main · Commit: abc123\n\nNo se pudo conectar con el servidor",
+    );
+  });
+
+  it("un aviso de estado lleva solo el detalle", async () => {
+    await enviarWebhook("https://ntfy.sh/t", {
+      ...payload,
+      evento: "servicio",
+      resultado: "error",
+      output: "web: salió con código 1",
+    });
+    expect(enviado().body).toBe("web: salió con código 1");
+  });
+
+  it("sin commit conocido muestra un guion", async () => {
+    await enviarWebhook("https://ntfy.sh/t", { ...payload, sha: null });
+    expect(enviado().body).toBe("Rama: main · Commit: —");
+  });
+
+  it("un host que solo contiene ntfy no es ntfy", async () => {
+    await enviarWebhook("https://mintfy.com/t", payload);
+    expect(enviado().headers["Content-Type"]).toBe("application/json");
+  });
+});

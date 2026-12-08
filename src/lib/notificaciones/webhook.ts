@@ -11,7 +11,7 @@ const COLOR = {
 const MAX_DESCRIPCION_DISCORD = 4096;
 const LINEAS_LOG = 20;
 
-type Destino = "discord" | "slack" | "generico";
+type Destino = "discord" | "slack" | "ntfy" | "generico";
 
 // Discord and Slack answer 400 to anything that is not their own format, so
 // the generic payload is kept only for custom endpoints.
@@ -24,6 +24,8 @@ function destinoDe(url: string): Destino {
   }
   if (/(^|\.)discord(app)?\.com$/.test(host)) return "discord";
   if (host === "hooks.slack.com") return "slack";
+  // ntfy.sh or a self-hosted server named ntfy.<domain>.
+  if (host === "ntfy.sh" || host.startsWith("ntfy.")) return "ntfy";
   return "generico";
 }
 
@@ -60,6 +62,43 @@ function bloqueLog(output: string): string {
     .replaceAll("```", "'''");
   const max = MAX_DESCRIPCION_DISCORD - "```\n\n```".length;
   return `\`\`\`\n${log.length > max ? log.slice(-max) : log}\n\`\`\``;
+}
+
+const ETIQUETA_NTFY = {
+  exito: "white_check_mark",
+  error: "x",
+  cancelado: "stopwatch",
+} as const;
+
+// Header values must be Latin-1; ntfy decodes RFC 2047 for anything else.
+function cabeceraUtf8(valor: string): string {
+  return `=?UTF-8?B?${Buffer.from(valor, "utf8").toString("base64")}?=`;
+}
+
+// ntfy shows the body as the message and takes title, icon and priority from
+// headers. A failed deploy carries the end of its log to tell why.
+function peticionNtfy(p: PayloadNotificacion): {
+  headers: Record<string, string>;
+  body: string;
+} {
+  const detalle = p.output.split("\n").slice(-LINEAS_LOG).join("\n").trim();
+  const body = esAvisoDeEstado(p)
+    ? detalle
+    : [
+        `Rama: ${p.rama} · Commit: ${p.sha ?? "—"}`,
+        ...(p.resultado !== "exito" && detalle ? [detalle] : []),
+      ].join("\n\n");
+  return {
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      Title: cabeceraUtf8(
+        `${asuntoNotificacion(p)} — ${p.clienteSlug} / ${p.proyectoNombre}`,
+      ),
+      Tags: ETIQUETA_NTFY[p.resultado],
+      ...(p.resultado === "error" && { Priority: "high" }),
+    },
+    body,
+  };
 }
 
 function cuerpo(destino: Destino, p: PayloadNotificacion): unknown {
@@ -119,11 +158,15 @@ export async function enviarWebhook(
   url: string,
   payload: PayloadNotificacion,
 ): Promise<void> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(cuerpo(destinoDe(url), payload)),
-  });
+  const destino = destinoDe(url);
+  const peticion =
+    destino === "ntfy"
+      ? peticionNtfy(payload)
+      : {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cuerpo(destino, payload)),
+        };
+  const res = await fetch(url, { method: "POST", ...peticion });
   // The URL is left out on purpose: Discord/Slack webhook URLs embed their token.
   if (!res.ok) {
     const motivo = await explicacion(res);

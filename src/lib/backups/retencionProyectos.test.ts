@@ -250,6 +250,25 @@ describe("aplicarRetencionProyectos", () => {
     );
   });
 
+  it("las manuales van con 30 días y sin la retención programada", async () => {
+    m.listar.mockResolvedValue([
+      snap({ id: "a", hashElemento: hashClave("datos:x"), origen: "manual" }),
+    ]);
+    m.findMany.mockResolvedValue([
+      { id: "p1", nombre: "web", cliente: { slug: "uno" } },
+    ]);
+    m.detectar.mockResolvedValue({
+      valida: true,
+      elementos: [{ clave: "datos:x" }],
+      noCopiados: [],
+    });
+    await aplicarRetencionProyectos(r, RET);
+    expect(m.olvidar).toHaveBeenCalledWith(r, {
+      etiquetas: ["p:p1", `e:${hashClave("datos:x")}`, "o:manual"],
+      politica: "30d",
+    });
+  });
+
   it("un forget que falla no impide los demás, y al final se informa", async () => {
     m.listar.mockResolvedValue([
       snap({ id: "a", proyectoId: "p1" }),

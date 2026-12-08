@@ -154,7 +154,7 @@ export default async function ConfiguracionPage({
             <>
               <Encabezado
                 titulo="Backups"
-                descripcion="Copia diaria cifrada de la BD del Panel y de la configuración de Traefik. Se conservan 7 diarias y 4 semanales."
+                descripcion="Copia diaria cifrada de la BD del Panel y de la configuración de Traefik. La retención se elige en Programación."
               />
               <ConfiguracionBackups
                 config={backups[0]}
