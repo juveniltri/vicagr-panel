@@ -1,5 +1,5 @@
 import { hashClave, IMAGEN_AUXILIAR } from "./comandos";
-import { ejecutar, ErrorProceso } from "./procesos";
+import { ejecutar, ErrorProceso, type Proceso } from "./procesos";
 
 export { IMAGEN_AUXILIAR };
 
@@ -14,9 +14,15 @@ export function nombreAuxiliar(backupId: string, clave: string): string {
 // A hung Docker daemon must not hold the copy (and its lock) forever.
 export const LIMITE_ELIMINAR_MS = 60_000;
 
-export async function eliminarAuxiliar(nombre: string): Promise<void> {
+// enDestino launches it on the Servidor the container runs on.
+export async function eliminarAuxiliar(
+  nombre: string,
+  enDestino: (p: Proceso) => Proceso = (p) => p,
+): Promise<void> {
+  const p = enDestino({ comando: "docker", args: ["rm", "-f", nombre] });
   try {
-    await ejecutar("docker", ["rm", "-f", nombre], {
+    await ejecutar(p.comando, p.args, {
+      env: p.env,
       signal: AbortSignal.timeout(LIMITE_ELIMINAR_MS),
     });
   } catch (err) {

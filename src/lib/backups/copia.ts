@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { env } from "@/env";
+import { destinoDeServidor } from "@/lib/docker/ssh";
 import { leerFicheroTraefik } from "@/lib/docker/traefik";
 import { logger } from "@/lib/logger";
 import { notificarFalloBackup } from "@/lib/notificaciones";
@@ -14,11 +15,50 @@ import {
   soltarOperacion,
   tomarOperacion,
 } from "./operacion";
+import { RUTAS_SERVIDOR } from "@/lib/servidores/preparar";
 import { pgDump } from "./postgres";
 import type { ConfigResuelta } from "./repositorio";
 import { aplicarRetencion, comprobarDestino, crearSnapshot } from "./restic";
 
 const log = logger.child({ module: "backups" });
+
+// Each Servidor's Traefik, so a rebuilt VPS does not ask Let's Encrypt for
+// every certificate again (its rate limits). The dynamic config is reference:
+// the Panel regenerates it from the DB. A Servidor down leaves the copy
+// without it, never fails it.
+async function copiarTraefikServidores(carpeta: string): Promise<void> {
+  const servidores = await prisma.servidor
+    .findMany({ include: { credencial: true } })
+    .catch((err: unknown) => {
+      log.warn({ err }, "Copia sin el Traefik de los servidores");
+      return [];
+    });
+  for (const s of servidores) {
+    const base = path.posix.join(carpeta, "traefik", "servidores", s.id);
+    try {
+      const destino = await destinoDeServidor(s);
+      await mkdir(path.posix.join(base, "dynamic"), { recursive: true });
+      await writeFile(path.posix.join(base, "servidor.txt"), `${s.nombre}\n`);
+      const nombres = await destino.ficheros.listar(RUTAS_SERVIDOR.dinamica);
+      for (const nombre of nombres.filter((n) => !/^\.\.?$|\//.test(n))) {
+        const contenido = await destino.ficheros.leer(
+          `${RUTAS_SERVIDOR.dinamica}/${nombre}`,
+        );
+        if (contenido !== null)
+          await writeFile(path.posix.join(base, "dynamic", nombre), contenido);
+      }
+      const acme = await leerFicheroTraefik(env.ACME_JSON_PATH, destino);
+      await writeFile(path.posix.join(base, "acme.json"), acme, {
+        mode: 0o600,
+      });
+    } catch (err) {
+      log.warn(
+        { err, servidorId: s.id },
+        "Copia sin el Traefik de un servidor: no se pudo leer",
+      );
+    }
+  }
+}
 
 // Runs one backup into an existing Backup row. Used directly by the restore,
 // which already holds the operation lock.
@@ -55,6 +95,7 @@ export async function hacerCopia(
         "Copia sin acme.json: no se pudo leer del contenedor Traefik",
       );
     }
+    await copiarTraefikServidores(carpeta);
     const resumen = await conRestic(config, signal, async (r) => {
       const res = await crearSnapshot(r, carpeta);
       if (retencion) await aplicarRetencion(r);

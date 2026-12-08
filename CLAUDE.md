@@ -359,6 +359,12 @@ aplican roles (sin las sentencias del `POSTGRES_USER`, `filtrarRolesSql`) y base
 y eliminar. Un fallo o cancelación deja los Servicios parados y avisa; un elemento copiado a medias o que ya no se monta
 se rechaza, y `.panel/` solo se restaura a mano (`docs/recuperacion.md`).
 
+**Proyectos en un Servidor:** se detectan con su `Destino` (Docker por el socket reenviado, enlaces con
+un script por SSH, `comprobarRutaEn`) y restic lanza los dumps y el `tar` como `ssh <srv> docker …`
+(`enDestino` en `copiarProyecto`); un servidor sin conexión deja la copia en error (`SinAccesoDocker`) y
+la retención no purga nada suyo esa noche. La copia del Panel añade `traefik/servidores/<id>/`
+(dinámica, `acme.json`, `servidor.txt`). Restaurarlos desde el Panel llega con el PR 6.
+
 ---
 
 ## Skills disponibles

@@ -19,7 +19,14 @@ const m = vi.hoisted(() => ({
   copiarProyecto: vi.fn(),
   retencionProyectos: vi.fn(),
   error: vi.fn(),
+  destinoDe: vi.fn(),
 }));
+const LOCAL = vi.hoisted(() => ({
+  servidorId: null,
+  nombre: "local",
+  proceso: (p: unknown) => p,
+}));
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: m.destinoDe }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     backup: { create: m.create, update: m.update },
@@ -54,6 +61,7 @@ vi.mock("./retencionProyectos", () => ({
 
 import {
   NadaQueCopiar,
+  SinAccesoDocker,
   iniciarCicloDiario,
   iniciarCopiaProyecto,
 } from "./ciclo";
@@ -92,8 +100,24 @@ const sinContenedores: Deteccion = {
   elementos: [],
   noCopiados: [],
 };
-const A = { id: "pA", nombre: "web", cliente: { slug: "acme" } };
-const B = { id: "pB", nombre: "api", cliente: { slug: "beta" } };
+const A = {
+  id: "pA",
+  nombre: "web",
+  servidorId: null,
+  cliente: { slug: "acme" },
+};
+const B = {
+  id: "pB",
+  nombre: "api",
+  servidorId: null,
+  cliente: { slug: "beta" },
+};
+const SELECT = {
+  id: true,
+  nombre: true,
+  servidorId: true,
+  cliente: { select: { slug: true } },
+};
 
 type Args = {
   proyecto: { id: string };
@@ -131,6 +155,7 @@ beforeEach(() => {
   m.copiarProyecto.mockImplementation(todoOk);
   m.retencionProyectos.mockResolvedValue(undefined);
   m.notificar.mockResolvedValue(undefined);
+  m.destinoDe.mockResolvedValue(LOCAL);
 });
 
 describe("iniciarCicloDiario", () => {
@@ -149,11 +174,11 @@ describe("iniciarCicloDiario", () => {
       expect.any(AbortSignal),
       { origen: "programado", comprobar: false, retencion: false },
     );
-    // TODO(multiservidor PR 5): a Servidor's Proyectos are copied too.
     expect(m.proyectos).toHaveBeenCalledWith({
-      where: { backupsHabilitados: true, servidorId: null },
-      select: { id: true, nombre: true, cliente: { select: { slug: true } } },
+      where: { backupsHabilitados: true },
+      select: SELECT,
     });
+    expect(m.detectar).toHaveBeenCalledWith("acme", "web", LOCAL);
     expect(m.create).toHaveBeenCalledWith({
       data: {
         operacion: "copia",
@@ -163,12 +188,18 @@ describe("iniciarCicloDiario", () => {
       },
     });
     expect(m.copiarProyecto).toHaveBeenNthCalledWith(1, {
-      proyecto: { id: "pA", nombre: "web", clienteSlug: "acme" },
+      proyecto: {
+        id: "pA",
+        nombre: "web",
+        clienteSlug: "acme",
+        servidorId: null,
+      },
       backupId: "b-pA",
       origen: "programado",
       restic: expect.objectContaining({ signal: expect.any(AbortSignal) }),
       deteccion: valida,
       incluidos: expect.any(Function),
+      enDestino: LOCAL.proceso,
     });
     expect(m.copiarProyecto.mock.calls[1]![0].backupId).toBe("b-pB");
     expect(m.update).toHaveBeenCalledWith({
@@ -491,13 +522,108 @@ describe("iniciarCicloDiario", () => {
   });
 });
 
+describe("iniciarCicloDiario con servidores", () => {
+  const REMOTO = {
+    servidorId: "s1",
+    nombre: "vps-1",
+    proceso: (p: unknown) => ({ ssh: p }),
+  };
+  const R = { ...B, servidorId: "s1" };
+
+  it("copia el Proyecto de un servidor con su Destino", async () => {
+    m.proyectos.mockResolvedValue([A, R]);
+    m.destinoDe.mockImplementation(async (p: { servidorId: string | null }) =>
+      p.servidorId ? REMOTO : LOCAL,
+    );
+    await iniciarCicloDiario();
+    await terminado();
+    expect(m.destinoDe).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "pB", servidorId: "s1" }),
+    );
+    expect(m.detectar).toHaveBeenCalledWith("beta", "api", REMOTO);
+    expect(m.copiarProyecto.mock.calls[1]![0].enDestino).toBe(REMOTO.proceso);
+    expect(m.notificar).not.toHaveBeenCalled();
+  });
+
+  it("un servidor sin conexión deja su copia en error, avisa y sigue", async () => {
+    m.proyectos.mockResolvedValue([R, A]);
+    m.destinoDe.mockImplementation(async (p: { servidorId: string | null }) => {
+      if (p.servidorId) throw new Error("ssh: connect timed out");
+      return LOCAL;
+    });
+    await iniciarCicloDiario();
+    await terminado();
+    const error =
+      "No se pudo conectar con el servidor del Proyecto: ssh: connect timed out";
+    expect(m.update).toHaveBeenCalledWith({
+      where: { id: "b-pB" },
+      data: { resultado: "error", error, finalizadoEn: expect.any(Date) },
+    });
+    expect(m.notificar).toHaveBeenCalledWith({
+      operacion: "copia",
+      origen: "programado",
+      error,
+      proyecto: "beta/api",
+    });
+    expect(m.copiarProyecto).toHaveBeenCalledTimes(1);
+    expect(m.copiarProyecto.mock.calls[0]![0].backupId).toBe("b-pA");
+  });
+
+  it("un fallo inesperado al preparar avisa sin fila y sigue", async () => {
+    m.proyectos.mockResolvedValue([A, B]);
+    m.detectar.mockRejectedValueOnce(new Error("inspect roto"));
+    await iniciarCicloDiario();
+    await terminado();
+    expect(m.notificar).toHaveBeenCalledWith(
+      expect.objectContaining({ error: "inspect roto", proyecto: "acme/web" }),
+    );
+    expect(m.create).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ proyectoId: "pA" }),
+      }),
+    );
+    expect(m.copiarProyecto).toHaveBeenCalledTimes(1);
+  });
+
+  it("también da el motivo cuando el fallo de conexión no es un Error", async () => {
+    m.proyectos.mockResolvedValue([R]);
+    m.destinoDe.mockRejectedValue("sin ruta");
+    await iniciarCicloDiario();
+    await terminado();
+    expect(m.notificar).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: "No se pudo conectar con el servidor del Proyecto: sin ruta",
+      }),
+    );
+  });
+
+  it("si Docker no responde, la copia queda en error en vez de saltarse", async () => {
+    m.proyectos.mockResolvedValue([A]);
+    m.detectar.mockResolvedValue({
+      ...sinContenedores,
+      error: "No se pudo consultar Docker",
+    });
+    await iniciarCicloDiario();
+    await terminado();
+    expect(m.update).toHaveBeenCalledWith({
+      where: { id: "b-pA" },
+      data: {
+        resultado: "error",
+        error: "No se pudo consultar Docker",
+        finalizadoEn: expect.any(Date),
+      },
+    });
+    expect(m.copiarProyecto).not.toHaveBeenCalled();
+  });
+});
+
 describe("iniciarCopiaProyecto", () => {
   it("copia solo ese Proyecto, sin retención ni poda", async () => {
     expect(await iniciarCopiaProyecto("pA")).toEqual({ id: "b-pA" });
     await terminado();
     expect(m.proyecto).toHaveBeenCalledWith({
       where: { id: "pA" },
-      select: { id: true, nombre: true, cliente: { select: { slug: true } } },
+      select: SELECT,
     });
     expect(m.create).toHaveBeenCalledWith({
       data: {
@@ -592,6 +718,17 @@ describe("iniciarCopiaProyecto", () => {
     await expect(iniciarCopiaProyecto("x")).rejects.toThrow(
       "El Proyecto no existe",
     );
+    expect(hayOperacionEnCurso()).toBe(false);
+  });
+
+  it("servidor sin conexión: SinAccesoDocker, sin fila y bloqueo suelto", async () => {
+    m.destinoDe.mockRejectedValue(new Error("Host key cambiada"));
+    const err = await iniciarCopiaProyecto("pA").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SinAccesoDocker);
+    expect((err as Error).message).toBe(
+      "No se pudo conectar con el servidor del Proyecto: Host key cambiada",
+    );
+    expect(m.create).not.toHaveBeenCalled();
     expect(hayOperacionEnCurso()).toBe(false);
   });
 });

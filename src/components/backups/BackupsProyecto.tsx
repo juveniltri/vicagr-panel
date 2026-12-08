@@ -60,12 +60,15 @@ export function BackupsProyecto({
   destinoConfigurado,
   estado,
   copias,
+  remoto = false,
 }: {
   proyectoId: string;
   proyectoNombre: string;
   destinoConfigurado: boolean;
   estado: BackupsProyectoVista | { error: string };
   copias: CopiaProyecto[] | { error: string } | null;
+  // TODO(multiservidor PR 6): restoring a Servidor's Proyectos.
+  remoto?: boolean;
 }) {
   if ("error" in estado) {
     return (
@@ -81,6 +84,7 @@ export function BackupsProyecto({
       destinoConfigurado={destinoConfigurado}
       estado={estado}
       copias={copias}
+      remoto={remoto}
     />
   );
 }
@@ -91,12 +95,14 @@ function Contenido({
   destinoConfigurado,
   estado,
   copias,
+  remoto,
 }: {
   proyectoId: string;
   proyectoNombre: string;
   destinoConfigurado: boolean;
   estado: BackupsProyectoVista;
   copias: CopiaProyecto[] | { error: string } | null;
+  remoto: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -270,8 +276,14 @@ function Contenido({
       <ListaCopias
         copias={copias}
         deshabilitado={ocupado}
-        onElegir={setElegida}
+        onElegir={remoto ? null : setElegida}
       />
+      {remoto && (
+        <p role="note" className="font-body text-xs text-text-muted">
+          Restaurar desde el Panel las copias de un Proyecto en otro servidor
+          llegará en una próxima versión.
+        </p>
+      )}
 
       {elegida && (
         <ModalRestaurar
@@ -292,7 +304,7 @@ function ListaCopias({
 }: {
   copias: CopiaProyecto[] | { error: string } | null;
   deshabilitado: boolean;
-  onElegir: (c: CopiaProyecto) => void;
+  onElegir: ((c: CopiaProyecto) => void) | null;
 }) {
   if (copias === null) return null;
   if ("error" in copias) {
@@ -321,16 +333,18 @@ function ListaCopias({
           <span className="text-text-muted">
             {c.bytes === null ? "—" : formatearBytes(c.bytes)}
           </span>
-          <button
-            type="button"
-            disabled={deshabilitado}
-            onClick={() => onElegir(c)}
-            // One per copy: the date tells them apart for a screen reader.
-            aria-label={`Restaurar la copia del ${formatearFecha(c.fecha)}`}
-            className={`ml-auto ${botonSecundario}`}
-          >
-            Restaurar
-          </button>
+          {onElegir && (
+            <button
+              type="button"
+              disabled={deshabilitado}
+              onClick={() => onElegir(c)}
+              // One per copy: the date tells them apart for a screen reader.
+              aria-label={`Restaurar la copia del ${formatearFecha(c.fecha)}`}
+              className={`ml-auto ${botonSecundario}`}
+            >
+              Restaurar
+            </button>
+          )}
         </li>
       ))}
     </ul>

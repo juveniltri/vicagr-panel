@@ -13,7 +13,11 @@ const m = vi.hoisted(() => ({
   error: vi.fn(),
   warn: vi.fn(),
   notificar: vi.fn(),
+  destinoDe: vi.fn(),
 }));
+const LOCAL = vi.hoisted(() => ({ servidorId: null, nombre: "local" }));
+const REMOTO = vi.hoisted(() => ({ servidorId: "srv-1", nombre: "vps-1" }));
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: m.destinoDe }));
 vi.mock("@/lib/notificaciones", () => ({ notificarFalloBackup: m.notificar }));
 vi.mock("@/lib/logger", () => ({
   logger: { child: () => ({ warn: m.warn, error: m.error }) },
@@ -158,6 +162,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.olvidar.mockResolvedValue(undefined);
   m.podar.mockResolvedValue(undefined);
+  m.destinoDe.mockImplementation(async (p: { servidorId?: string | null }) =>
+    p.servidorId ? REMOTO : LOCAL,
+  );
 });
 
 describe("aplicarRetencionProyectos", () => {
@@ -177,7 +184,7 @@ describe("aplicarRetencionProyectos", () => {
         : { valida: false, elementos: [], noCopiados: [] },
     );
     await aplicarRetencionProyectos(r);
-    expect(m.detectar).toHaveBeenCalledWith("uno", "web");
+    expect(m.detectar).toHaveBeenCalledWith("uno", "web", LOCAL);
     expect(m.olvidar).toHaveBeenCalledWith(r, {
       etiquetas: ["p:p1", `e:${hashClave("datos:x")}`, "o:programado"],
       politica: "7+4",
@@ -190,8 +197,7 @@ describe("aplicarRetencionProyectos", () => {
     expect(m.podar).not.toHaveBeenCalled();
   });
 
-  // TODO(multiservidor PR 5): detect it on its Servidor.
-  it("no detecta en el Panel un Proyecto de otro servidor ni purga sus copias", async () => {
+  it("detecta en su servidor un Proyecto remoto y purga sus elementos desaparecidos", async () => {
     m.listar.mockResolvedValue([
       snap({ id: "y", proyectoId: "p2", fecha: dias(60) }),
     ]);
@@ -208,6 +214,29 @@ describe("aplicarRetencionProyectos", () => {
       elementos: [],
       noCopiados: [],
     });
+
+    await aplicarRetencionProyectos(r);
+
+    expect(m.detectar).toHaveBeenCalledWith("uno", "api", REMOTO);
+    expect(m.olvidar).toHaveBeenCalledWith(
+      r,
+      expect.objectContaining({ ids: ["y"] }),
+    );
+  });
+
+  it("con el servidor sin conexión no purga nada de sus Proyectos", async () => {
+    m.listar.mockResolvedValue([
+      snap({ id: "y", proyectoId: "p2", fecha: dias(60) }),
+    ]);
+    m.findMany.mockResolvedValue([
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-1",
+        cliente: { slug: "uno" },
+      },
+    ]);
+    m.destinoDe.mockRejectedValue(new Error("ssh: timeout"));
 
     await aplicarRetencionProyectos(r);
 

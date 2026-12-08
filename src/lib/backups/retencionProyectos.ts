@@ -1,3 +1,4 @@
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import { notificarFalloBackup } from "@/lib/notificaciones";
@@ -99,13 +100,14 @@ export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
   });
   const detectados = new Map<string, Set<string> | null>();
   for (const p of proyectos) {
-    // TODO(multiservidor PR 5): detect it on its Servidor. The Panel's Docker
-    // knows nothing of it: as an unknown detection, nothing of it is purged.
-    if (p.servidorId) {
+    // A Servidor that cannot be reached is an unknown detection: nothing of
+    // its Proyectos is purged that night.
+    const destino = await destinoDe(p).catch(() => null);
+    if (!destino) {
       detectados.set(p.id, null);
       continue;
     }
-    const d = await detectarProyecto(p.cliente.slug, p.nombre);
+    const d = await detectarProyecto(p.cliente.slug, p.nombre, destino);
     detectados.set(
       p.id,
       // Elements in noCopiados may still exist (symlink, unreadable): never

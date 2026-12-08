@@ -29,16 +29,22 @@ export type ResultadoElemento = {
 type Parte = { proceso: Proceso; nombre: string };
 type Acumulado = { snapshotIds: string[]; bytes: number };
 
-async function partesBd(e: ElementoBd, signal: AbortSignal): Promise<Parte[]> {
+type EnDestino = (p: Proceso) => Proceso;
+
+async function partesBd(
+  e: ElementoBd,
+  signal: AbortSignal,
+  enDestino: EnDestino,
+): Promise<Parte[]> {
   if (e.motor === "mysql") {
     return [
       {
-        proceso: procesoDumpMysql(e.contenedorId),
+        proceso: enDestino(procesoDumpMysql(e.contenedorId)),
         nombre: nombreStdin({ tipo: "mysql", servicio: e.servicio }),
       },
     ];
   }
-  const listado = procesoListarBasesPg(e.contenedorId);
+  const listado = enDestino(procesoListarBasesPg(e.contenedorId));
   const salida = await ejecutar(listado.comando, listado.args, {
     env: listado.env,
     signal,
@@ -49,11 +55,11 @@ async function partesBd(e: ElementoBd, signal: AbortSignal): Promise<Parte[]> {
     .filter((b) => b !== "");
   return [
     ...bases.map((base) => ({
-      proceso: procesoDumpPg(e.contenedorId, base),
+      proceso: enDestino(procesoDumpPg(e.contenedorId, base)),
       nombre: nombreStdin({ tipo: "pg_base", servicio: e.servicio, base }),
     })),
     {
-      proceso: procesoRolesPg(e.contenedorId),
+      proceso: enDestino(procesoRolesPg(e.contenedorId)),
       nombre: nombreStdin({ tipo: "pg_roles", servicio: e.servicio }),
     },
   ];
@@ -81,6 +87,7 @@ async function copiarElemento(
     throw new Error(`El contenedor ${e.servicio} está parado`);
   }
   const ciclo = p.restic.signal;
+  const enDestino = p.enDestino ?? ((x: Proceso) => x);
   const [ms, texto] =
     e.tipo === "bd"
       ? [LIMITE_BD_MS, "60 minutos"]
@@ -95,12 +102,11 @@ async function copiarElemento(
   try {
     const partes =
       e.tipo === "bd"
-        ? await partesBd(e, signal)
+        ? await partesBd(e, signal, enDestino)
         : [
             {
-              proceso: procesoTarDatos(
-                nombreAuxiliar(p.backupId, e.clave),
-                e.origen,
+              proceso: enDestino(
+                procesoTarDatos(nombreAuxiliar(p.backupId, e.clave), e.origen),
               ),
               nombre: nombreStdin({ tipo: "datos", clave: e.clave }),
             },
@@ -128,7 +134,7 @@ async function copiarElemento(
     // Startup removes leftovers; a cleanup failure must not undo a good copy.
     if (e.tipo === "datos") {
       const auxiliar = nombreAuxiliar(p.backupId, e.clave);
-      await eliminarAuxiliar(auxiliar).catch((err: unknown) =>
+      await eliminarAuxiliar(auxiliar, enDestino).catch((err: unknown) =>
         log.warn(
           { err, auxiliar },
           "No se pudo eliminar el contenedor auxiliar",
@@ -147,6 +153,9 @@ export async function copiarProyecto(p: {
   incluidos: (clave: string) => boolean;
   // A restore's pre-copy must save what it replaces, even if unticked.
   soloClaves?: string[];
+  // How a command reaches the machine the Proyecto runs on (its Destino);
+  // restic runs it there through ssh, so nothing passes through the Panel's disk.
+  enDestino?: EnDestino;
 }): Promise<ResultadoElemento[]> {
   const elegido = p.soloClaves
     ? (clave: string) => p.soloClaves!.includes(clave)
