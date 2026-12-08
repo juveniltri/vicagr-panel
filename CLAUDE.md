@@ -294,8 +294,17 @@ commit desplegado) a las variables build-time; si el usuario define una con ese 
 Cada contenedor guarda como máximo 3 ficheros de log de 10 MB (`LIMITE_LOGS` en `src/lib/compose`):
 los composes generados lo llevan escrito y los compose del usuario reciben un segundo `-f` con
 `<proyecto>.logging.yml` para los servicios sin `logging` propio. Tras cada deploy correcto se
-borran las imágenes colgantes y la caché de build sin usar en 7 días (`limpiarDisco`); el rollback
-reconstruye desde el commit, así que no las necesita.
+borran las imágenes colgantes y la caché de build sin usar en 7 días (`limpiarDisco`, en segundo plano
+y una a la vez por Destino); el rollback reconstruye desde el commit, así que no las necesita.
+
+### Nota — velocidad del deploy
+
+El log acaba con `⏱ Tiempos:` (`medirFases`: cada línea `→ …...` abre una fase). `git fetch` trae solo la rama
+(`traerRama`); con sha, si no está en ella (`cat-file -e`), todo. Sin clon superficial: el rollback y el push a un
+Servidor necesitan la historia. Tras `up -d`, los 10 s de observación solo si Compose arrancó algo (`Started` en su
+salida). El Dockerfile de Node.js es siempre multi-stage, con caché de npm (`--mount=type=cache`) y `COPY package*.json`
+antes de `npm ci`, salvo con scripts `preinstall`/`install`/`postinstall`, `prepare` que no sea husky o `workspaces`
+(`instalaSinCodigo`). Su healthcheck lleva `start_interval: 2s`.
 
 ### Nota — webhook de GitHub
 

@@ -105,7 +105,8 @@ Objetivo: poner en marcha el Proyecto con el último commit de su rama y seguir 
    (construir las imágenes y levantar los contenedores) y **Red y proxy** (conectar la red del
    Cliente y Traefik).
 3. Al terminar, el estado pasa a **running** y el deploy queda en la pestaña **Deploys** con su
-   commit, su duración y su log completo («Ver output»).
+   commit, su duración y su log completo («Ver output»). La última línea del log (⏱ Tiempos) dice
+   cuánto tardó cada fase: si un deploy va lento, ahí se ve si es git, el build o el arranque.
 4. Si un deploy se alarga o te has equivocado de rama, pulsa **Cancelar deploy** y confirma. El
    Proyecto vuelve al estado real de sus contenedores.
 5. Un deploy que supera el tiempo máximo (Configuración → Deploys, 30 minutos por defecto) se
