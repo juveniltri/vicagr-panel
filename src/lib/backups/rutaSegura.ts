@@ -1,5 +1,7 @@
 import { lstat } from "fs/promises";
 import path from "path";
+import type { Destino } from "@/lib/destino";
+import { ejecutar, ErrorProceso } from "./procesos";
 
 export type EstadoRuta = "ok" | "enlace" | "no_carpeta" | "no_existe";
 
@@ -22,4 +24,47 @@ export async function comprobarRuta(
       return i === partes.length - 1 ? "no_carpeta" : "no_existe";
   }
   return "ok";
+}
+
+const CODIGOS: Record<number, EstadoRuta> = {
+  3: "no_existe",
+  4: "enlace",
+  5: "no_carpeta",
+};
+
+// The same walk as comprobarRuta, done on the Servidor as its SSH user. The
+// path travels as an argument, never inside the script.
+const SCRIPT_RUTA = `p=$1 c=
+set -f; IFS=/
+for x in $p; do
+  [ -n "$x" ] || continue
+  c=$c/$x
+  [ -L "$c" ] && exit 4
+  [ -e "$c" ] || exit 3
+  if [ ! -d "$c" ]; then [ "$c" = "$p" ] && exit 5; exit 3; fi
+done
+exit 0`;
+
+export async function comprobarRutaEn(
+  destino: Pick<Destino, "servidorId" | "proceso">,
+  origen: string,
+): Promise<EstadoRuta> {
+  if (destino.servidorId === null) return comprobarRuta(origen);
+  if (!path.posix.isAbsolute(origen)) return "no_existe";
+  const limpia = path.posix.normalize(origen).replace(/(.)\/+$/, "$1");
+  const p = destino.proceso({
+    comando: "sh",
+    args: ["-c", SCRIPT_RUTA, "sh", limpia],
+  });
+  try {
+    await ejecutar(p.comando, p.args, { env: p.env });
+    return "ok";
+  } catch (err) {
+    const estado =
+      err instanceof ErrorProceso && err.codigo !== null
+        ? CODIGOS[err.codigo]
+        : undefined;
+    if (estado) return estado;
+    throw err;
+  }
 }

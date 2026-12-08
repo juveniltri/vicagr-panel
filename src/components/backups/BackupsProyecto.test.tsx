@@ -134,6 +134,19 @@ describe("BackupsProyecto", () => {
     expect(sw).toHaveAttribute("aria-checked", "true");
   });
 
+  it("en un servidor remoto lista las copias sin botón Restaurar y lo explica", () => {
+    renderizar({ remoto: true });
+    expect(screen.getByText("Manual")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^Restaurar la copia del/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/otro servidor/);
+    // Copying stays available.
+    expect(
+      screen.getByRole("button", { name: /Copia ahora|Copiar ahora/ }),
+    ).toBeInTheDocument();
+  });
+
   it("muestra la última copia y su estado", () => {
     renderizar();
     expect(screen.getByText(/Última copia/)).toHaveTextContent("correcta");

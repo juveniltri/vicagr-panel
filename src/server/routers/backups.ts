@@ -6,7 +6,11 @@ import {
   conRestic,
   cargarConfigResuelta,
 } from "@/lib/backups/configuracion";
-import { iniciarCopiaProyecto, NadaQueCopiar } from "@/lib/backups/ciclo";
+import {
+  iniciarCopiaProyecto,
+  NadaQueCopiar,
+  SinAccesoDocker,
+} from "@/lib/backups/ciclo";
 import { claveConocida, copiaEntera } from "@/lib/backups/comandos";
 import { iniciarCopia } from "@/lib/backups/copia";
 import { detectarProyecto } from "@/lib/backups/deteccion";
@@ -40,6 +44,7 @@ import {
   RestauracionRechazada,
 } from "@/lib/backups/restaurarProyecto";
 import { cifrar, descifrar } from "@/lib/crypto";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { env } from "@/env";
 import { prisma } from "@/lib/prisma";
 import { protectedProcedure, router } from "@/server/trpc";
@@ -137,7 +142,7 @@ function errorTrpc(err: unknown): never {
     throw new TRPCError({ code: "CONFLICT", message: err.message });
   if (err instanceof NadaQueCopiar || err instanceof RestauracionRechazada)
     throw new TRPCError({ code: "BAD_REQUEST", message: err.message });
-  if (err instanceof BackupsNoConfigurados)
+  if (err instanceof BackupsNoConfigurados || err instanceof SinAccesoDocker)
     throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message });
   throw err;
 }
@@ -163,17 +168,24 @@ async function proyectoOrThrow(id: string) {
   return proyecto;
 }
 
-// TODO(multiservidor PR 5): copies of a Servidor's Proyectos.
+// TODO(multiservidor PR 6): restoring a Servidor's Proyectos.
 async function proyectoLocalOrThrow(id: string) {
   const proyecto = await proyectoOrThrow(id);
   if (proyecto.servidorId)
     throw new TRPCError({
       code: "PRECONDITION_FAILED",
       message:
-        "Las copias de los Proyectos en un servidor remoto llegarán en una próxima versión",
+        "Restaurar los Proyectos de un servidor remoto desde el Panel llegará en una próxima versión",
     });
   return proyecto;
 }
+
+const SIN_CONEXION: Awaited<ReturnType<typeof detectarProyecto>> = {
+  valida: false,
+  elementos: [],
+  noCopiados: [],
+  error: "No se pudo conectar con el servidor del Proyecto",
+};
 
 export const backupsRouter = router({
   obtenerConfiguracion: protectedProcedure.query(async () => {
@@ -466,9 +478,13 @@ export const backupsRouter = router({
   elementosProyecto: protectedProcedure
     .input(proyectoInput)
     .query(async ({ input }) => {
-      const proyecto = await proyectoLocalOrThrow(input.proyectoId);
+      const proyecto = await proyectoOrThrow(input.proyectoId);
       const [deteccion, filas, ultima] = await Promise.all([
-        detectarProyecto(proyecto.cliente.slug, proyecto.nombre),
+        destinoDe(proyecto).then(
+          (destino) =>
+            detectarProyecto(proyecto.cliente.slug, proyecto.nombre, destino),
+          () => SIN_CONEXION,
+        ),
         prisma.elementoBackup.findMany({
           where: { proyectoId: proyecto.id },
         }),
@@ -537,7 +553,7 @@ export const backupsRouter = router({
   copiarProyecto: protectedProcedure
     .input(proyectoInput)
     .mutation(async ({ input }) => {
-      await proyectoLocalOrThrow(input.proyectoId);
+      await proyectoOrThrow(input.proyectoId);
       try {
         return await iniciarCopiaProyecto(input.proyectoId);
       } catch (err) {

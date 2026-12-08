@@ -52,6 +52,23 @@ El `traefik.yml` estático (`traefik/static/` en la copia) no hace falta copiarl
 Traefik solo escucha en el puerto 80, y al arrancar el Panel lo escribe a partir de la BD
 restaurada (Configuración → Proxy, token de Cloudflare incluido) y reinicia Traefik.
 
+### Certificados de un servidor
+
+La copia del Panel guarda también el Traefik de cada servidor en `traefik/servidores/<id>/`
+(`servidor.txt` dice cuál es). Si reinstalas un servidor, no hace falta: Traefik pide los
+certificados de nuevo. Sirve para no tener que pedirlos todos a la vez (Let's Encrypt limita
+cuántos se emiten por semana). Tras «Preparar servidor», desde la máquina donde está la copia:
+
+```bash
+DIR=$(dirname "$DUMP")/traefik/servidores/<id>
+scp "$DIR/acme.json" vicagr@<servidor>:/tmp/acme.json
+ssh vicagr@<servidor> 'docker cp /tmp/acme.json traefik:/letsencrypt/acme.json &&
+  docker exec traefik chmod 600 /letsencrypt/acme.json && docker restart traefik && rm /tmp/acme.json'
+```
+
+La config dinámica (`dynamic/`) no se copia a mano: el Panel la vuelve a escribir al guardar las
+rutas o al arrancar.
+
 ## 5. Arrancar el Panel
 
 ```bash
@@ -74,8 +91,11 @@ Cada Proyecto con copias activas guarda en el mismo repositorio, aparte de la co
 los roles, una por cada servidor MySQL/MariaDB y una por cada carpeta de datos. Se recuperan con
 las mismas variables `RESTIC_*` del § 2, con el Panel arrancado (§ 5) o sin él.
 
-Haz esto **después de redesplegar el Proyecto** (§ 6): los contenedores tienen que existir. El
-orden de la restauración a mano es el mismo que sigue el Panel:
+Haz esto **después de redesplegar el Proyecto** (§ 6): los contenedores tienen que existir. Si el
+Proyecto está en otro servidor, `restic` se lanza donde está el repositorio y los comandos `docker`
+de los pasos se lanzan en el servidor por SSH: `restic dump … | ssh vicagr@<servidor> docker exec -i
+…` (desde el Panel todavía no se pueden restaurar). El orden de la restauración a mano es el mismo
+que sigue el Panel:
 
 1. Lista los contenedores del Proyecto y **para todos menos las BDs** (Postgres, MySQL/MariaDB),
    que tienen que seguir en marcha. Sin esto, una base con conexiones abiertas no se puede

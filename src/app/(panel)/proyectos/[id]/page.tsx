@@ -137,10 +137,7 @@ export default async function DetalleProyectoPage({
     ? (tab as Pestana)
     : "resumen";
   // Only on this tab: detecting items inspects Docker and listing copies queries the remote destination.
-  const backups =
-    pestana === "backups" && !proyecto.servidor
-      ? await cargarBackups(api, id)
-      : null;
+  const backups = pestana === "backups" ? await cargarBackups(api, id) : null;
   const isDeploying = proyecto.estado === "deploying";
   const canAct = !isDeploying;
   const enProduccion = deploys.find((d) => d.resultado === "exito");
@@ -590,16 +587,6 @@ export default async function DetalleProyectoPage({
         </Card>
       )}
 
-      {pestana === "backups" && proyecto.servidor && (
-        <Card titulo="Backups">
-          <AvisoRemoto>
-            Las copias de los Proyectos en otro servidor llegarán en una próxima
-            versión: la copia diaria no incluye este Proyecto ni borra nada
-            suyo.
-          </AvisoRemoto>
-        </Card>
-      )}
-
       {pestana === "backups" && backups && (
         <Card titulo="Backups">
           <BackupsProyecto
@@ -608,6 +595,7 @@ export default async function DetalleProyectoPage({
             destinoConfigurado={backups.destinoConfigurado}
             estado={backups.estado}
             copias={backups.copias}
+            remoto={Boolean(proyecto.servidor)}
           />
         </Card>
       )}
@@ -804,17 +792,6 @@ function EstadoCertificado({
     <span className={dias < 21 ? "text-deploying-text" : "text-running-text"}>
       válido · {dias} día{dias === 1 ? "" : "s"}
     </span>
-  );
-}
-
-function AvisoRemoto({ children }: { children: React.ReactNode }) {
-  return (
-    <p
-      role="note"
-      className="p-[12px_14px] rounded-[var(--radius-md)] border border-[color-mix(in_oklab,var(--color-state-deploying)_38%,transparent)] bg-[color-mix(in_oklab,var(--color-state-deploying)_13%,transparent)] font-body text-xs text-state-deploying"
-    >
-      {children}
-    </p>
   );
 }
 

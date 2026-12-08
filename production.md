@@ -1049,8 +1049,10 @@ completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
 > Proyectos de cualquier tipo, también desde repositorio: el Panel descarga el código de GitHub y
 > lo envía al servidor con `git push` por SSH, así que el servidor no necesita acceso a GitHub.
 > También tienen Volúmenes, con su gestor de ficheros, y auto-deploy por sondeo (§ A11), que no
-> necesita que GitHub llegue al Panel. De momento un Proyecto remoto no tiene copias, y el servidor
-> no se cambia tras crearlo.
+> necesita que GitHub llegue al Panel. Sus BDs y carpetas de datos entran en la copia diaria y en
+> «Copia ahora», y la copia del Panel guarda los certificados de cada servidor. De momento esas
+> copias no se restauran desde el Panel (a mano, `docs/recuperacion.md`), y el servidor no se
+> cambia tras crearlo.
 
 ### G1. Tailscale
 

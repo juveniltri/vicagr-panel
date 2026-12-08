@@ -1,3 +1,5 @@
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { logger } from "@/lib/logger";
 import { notificarFalloBackup } from "@/lib/notificaciones";
 import { prisma } from "@/lib/prisma";
@@ -25,6 +27,15 @@ export class NadaQueCopiar extends Error {
   }
 }
 
+// Docker of the Proyecto's machine could not be asked: unlike «nothing to
+// copy», the copy is due and did not happen.
+export class SinAccesoDocker extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SinAccesoDocker";
+  }
+}
+
 const SIN_CONTENEDORES =
   "No hay nada que copiar: el Proyecto no tiene contenedores";
 const SIN_INCLUIDOS =
@@ -34,12 +45,19 @@ const ELEMENTO_SIN_CERRAR = "No se pudo registrar el resultado del elemento";
 const SELECCION_PROYECTO = {
   id: true,
   nombre: true,
+  servidorId: true,
   cliente: { select: { slug: true } },
 } as const;
 
-type ProyectoCopia = { id: string; nombre: string; clienteSlug: string };
+type ProyectoCopia = {
+  id: string;
+  nombre: string;
+  clienteSlug: string;
+  servidorId: string | null;
+};
 type Preparado = {
   proyecto: ProyectoCopia;
+  destino: Destino;
   deteccion: Deteccion;
   incluidos: (clave: string) => boolean;
 };
@@ -49,17 +67,34 @@ const nombreDe = (p: ProyectoCopia) => `${p.clienteSlug}/${p.nombre}`;
 function proyectoDe(p: {
   id: string;
   nombre: string;
+  servidorId: string | null;
   cliente: { slug: string };
 }): ProyectoCopia {
-  return { id: p.id, nombre: p.nombre, clienteSlug: p.cliente.slug };
+  return {
+    id: p.id,
+    nombre: p.nombre,
+    clienteSlug: p.cliente.slug,
+    servidorId: p.servidorId,
+  };
 }
 
-// Returns why there is nothing to copy, or what to copy.
+// Returns why there is nothing to copy, or what to copy. Throws
+// SinAccesoDocker when it cannot tell.
 async function preparar(proyecto: ProyectoCopia): Promise<Preparado | string> {
+  let destino: Destino;
+  try {
+    destino = await destinoDe(proyecto);
+  } catch (err) {
+    throw new SinAccesoDocker(
+      `No se pudo conectar con el servidor del Proyecto: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const deteccion = await detectarProyecto(
     proyecto.clienteSlug,
     proyecto.nombre,
+    destino,
   );
+  if (deteccion.error) throw new SinAccesoDocker(deteccion.error);
   if (!deteccion.valida) return SIN_CONTENEDORES;
   const excluidos = await prisma.elementoBackup.findMany({
     where: { proyectoId: proyecto.id, incluido: false },
@@ -70,7 +105,7 @@ async function preparar(proyecto: ProyectoCopia): Promise<Preparado | string> {
   if (!deteccion.elementos.some((e) => incluidos(e.clave))) {
     return SIN_INCLUIDOS;
   }
-  return { proyecto, deteccion, incluidos };
+  return { proyecto, destino, deteccion, incluidos };
 }
 
 function crearFila(proyecto: ProyectoCopia, origen: OrigenCopia) {
@@ -97,6 +132,7 @@ function copiar(
     restic,
     deteccion: prep.deteccion,
     incluidos: prep.incluidos,
+    enDestino: prep.destino.proceso,
   });
 }
 
@@ -152,13 +188,19 @@ async function copiarProyectoDelCiclo(
   signal: AbortSignal,
 ): Promise<void> {
   try {
-    const prep = await preparar(proyecto);
+    const prep = await preparar(proyecto).catch((err: unknown) =>
+      err instanceof SinAccesoDocker ? err : Promise.reject(err),
+    );
     // Never deployed, stopped with `down` or all unticked: not a failure.
     if (typeof prep === "string") return;
     const fila = await crearFila(proyecto, "programado");
-    const resultado = await copiar(prep, fila.id, "programado", restic).catch(
-      (err: unknown) => motivoDeFallo(err, signal),
-    );
+    // A Servidor down that night is a failed copy in the history, not a gap.
+    const resultado =
+      prep instanceof SinAccesoDocker
+        ? prep.message
+        : await copiar(prep, fila.id, "programado", restic).catch(
+            (err: unknown) => motivoDeFallo(err, signal),
+          );
     await cerrarFila(fila.id, proyecto, "programado", resultado);
   } catch (err) {
     log.error(
@@ -201,9 +243,8 @@ async function ejecutarCiclo(
     retencion: false,
   });
   await conRestic(config, signal, async (r) => {
-    // TODO(multiservidor PR 5): a Servidor's Proyectos are copied too.
     const proyectos = await prisma.proyecto.findMany({
-      where: { backupsHabilitados: true, servidorId: null },
+      where: { backupsHabilitados: true },
       select: SELECCION_PROYECTO,
     });
     for (const p of proyectos) {
