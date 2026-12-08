@@ -78,7 +78,11 @@ beforeEach(() => {
   soltarOperacion();
   m.create.mockResolvedValue({ id: "b1" });
   m.update.mockResolvedValue({});
-  m.cargar.mockResolvedValue({ clave: "c", destino: { tipo: "s3" } });
+  m.cargar.mockResolvedValue({
+    clave: "c",
+    destino: { tipo: "s3" },
+    retencion: { diarias: 5, semanales: 2, mensuales: 3 },
+  });
   m.fs.mkdtemp.mockResolvedValue("/tmp/vicagr-backup-x");
   m.fs.cp.mockReset().mockResolvedValue(undefined);
   m.pgDump.mockResolvedValue(undefined);
@@ -220,7 +224,11 @@ describe("iniciarCopia", () => {
       expect.anything(),
       "/tmp/vicagr-backup-x",
     );
-    expect(m.retencion).toHaveBeenCalled();
+    expect(m.retencion).toHaveBeenCalledWith(expect.anything(), {
+      diarias: 5,
+      semanales: 2,
+      mensuales: 3,
+    });
     // A dead destination must fail in seconds, not after restic's retries.
     expect(m.comprobar.mock.invocationCallOrder[0]!).toBeLessThan(
       m.pgDump.mock.invocationCallOrder[0]!,

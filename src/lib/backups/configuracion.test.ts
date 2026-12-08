@@ -37,6 +37,9 @@ const base = {
   claveTag: "t",
   claveConfirmadaEn: new Date(),
   repositorioInicializadoEn: new Date(),
+  retencionDiarias: 7,
+  retencionSemanales: 4,
+  retencionMensuales: 6,
 };
 
 beforeEach(() => {
@@ -49,6 +52,7 @@ describe("cargarConfigResuelta", () => {
     mockFindUnique.mockResolvedValue({ ...base, tipoDestino: "local" });
     expect(await cargarConfigResuelta()).toEqual({
       clave: "claro(k)",
+      retencion: { diarias: 7, semanales: 4, mensuales: 6 },
       destino: { tipo: "local", ruta: "/var/vicagr/backups" },
     });
   });
@@ -68,6 +72,7 @@ describe("cargarConfigResuelta", () => {
     });
     expect(await cargarConfigResuelta()).toEqual({
       clave: "claro(k)",
+      retencion: { diarias: 7, semanales: 4, mensuales: 6 },
       destino: {
         tipo: "s3",
         endpoint: "https://s3.x",

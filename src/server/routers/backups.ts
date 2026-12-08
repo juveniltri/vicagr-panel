@@ -23,6 +23,7 @@ import {
 } from "@/lib/backups/operacion";
 import { proximaCopia } from "@/lib/backups/programacion";
 import {
+  RETENCION_POR_DEFECTO,
   urlRepositorio,
   type DestinoResuelto,
 } from "@/lib/backups/repositorio";
@@ -213,6 +214,13 @@ export const backupsRouter = router({
     return {
       habilitado: c?.habilitado ?? false,
       hora,
+      retencion: c
+        ? {
+            diarias: c.retencionDiarias,
+            semanales: c.retencionSemanales,
+            mensuales: c.retencionMensuales,
+          }
+        : RETENCION_POR_DEFECTO,
       tipoDestino: c?.tipoDestino ?? null,
       s3: {
         endpoint: c?.s3Endpoint ?? null,
@@ -401,6 +409,27 @@ export const backupsRouter = router({
       data: { claveConfirmadaEn: new Date() },
     });
   }),
+
+  guardarRetencion: protectedProcedure
+    .input(
+      z.object({
+        diarias: z.number().int().min(1).max(90),
+        semanales: z.number().int().min(0).max(52),
+        mensuales: z.number().int().min(0).max(60),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      const datos = {
+        retencionDiarias: input.diarias,
+        retencionSemanales: input.semanales,
+        retencionMensuales: input.mensuales,
+      };
+      await prisma.configuracionBackup.upsert({
+        where: { id: ID },
+        create: { id: ID, ...datos },
+        update: datos,
+      });
+    }),
 
   guardarProgramacion: protectedProcedure
     .input(

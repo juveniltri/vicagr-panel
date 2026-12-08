@@ -79,11 +79,20 @@ export async function cargarConfigResuelta(): Promise<ConfigResuelta> {
   } else {
     throw new BackupsNoConfigurados("no hay destino");
   }
-  return { destino, clave };
+  return {
+    destino,
+    clave,
+    retencion: {
+      diarias: c.retencionDiarias,
+      semanales: c.retencionSemanales,
+      mensuales: c.retencionMensuales,
+    },
+  };
 }
 
 export async function conRestic<T>(
-  config: ConfigResuelta,
+  // Opening the repository needs no retention: guardarDestino probes with this.
+  config: Pick<ConfigResuelta, "destino" | "clave">,
   signal: AbortSignal | undefined,
   fn: (r: Restic) => Promise<T>,
 ): Promise<T> {

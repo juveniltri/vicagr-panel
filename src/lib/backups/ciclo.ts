@@ -252,8 +252,8 @@ async function ejecutarCiclo(
       await copiarProyectoDelCiclo(proyectoDe(p), r, signal);
     }
     if (signal.aborted) return;
-    await aplicarRetencion(r);
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencion(r, config.retencion);
+    await aplicarRetencionProyectos(r, config.retencion);
     // Retention never prunes: one prune for the whole cycle.
     await podar(r);
   });

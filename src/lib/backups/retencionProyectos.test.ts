@@ -70,8 +70,10 @@ function snap(p: Partial<SnapshotProyecto>): SnapshotProyecto {
   };
 }
 
+const RET = { diarias: 7, semanales: 4, mensuales: 6 };
+
 describe("planRetencion", () => {
-  it("emite 7+4 por elemento y 30d por cada otro origen presente", () => {
+  it("emite programadas por elemento y 30d por cada otro origen presente", () => {
     const plan = planRetencion(
       [
         snap({ id: "a" }),
@@ -87,7 +89,7 @@ describe("planRetencion", () => {
     expect(plan.purgas).toEqual([]);
     expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h1", "o:programado"],
-      politica: "7+4",
+      politica: "programadas",
     });
     expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h1", "o:manual"],
@@ -95,7 +97,7 @@ describe("planRetencion", () => {
     });
     expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h2", "o:programado"],
-      politica: "7+4",
+      politica: "programadas",
     });
     expect(plan.olvidos).toHaveLength(3);
   });
@@ -183,11 +185,12 @@ describe("aplicarRetencionProyectos", () => {
         ? { valida: true, elementos: [{ clave: "datos:x" }], noCopiados: [] }
         : { valida: false, elementos: [], noCopiados: [] },
     );
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.detectar).toHaveBeenCalledWith("uno", "web", LOCAL);
     expect(m.olvidar).toHaveBeenCalledWith(r, {
       etiquetas: ["p:p1", `e:${hashClave("datos:x")}`, "o:programado"],
-      politica: "7+4",
+      politica: "programadas",
+      retencion: RET,
     });
     expect(m.olvidar).toHaveBeenCalledWith(r, {
       etiquetas: [],
@@ -215,7 +218,7 @@ describe("aplicarRetencionProyectos", () => {
       noCopiados: [],
     });
 
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
 
     expect(m.detectar).toHaveBeenCalledWith("uno", "api", REMOTO);
     expect(m.olvidar).toHaveBeenCalledWith(
@@ -238,7 +241,7 @@ describe("aplicarRetencionProyectos", () => {
     ]);
     m.destinoDe.mockRejectedValue(new Error("ssh: timeout"));
 
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
 
     expect(m.detectar).not.toHaveBeenCalled();
     expect(m.olvidar).not.toHaveBeenCalledWith(
@@ -268,7 +271,7 @@ describe("aplicarRetencionProyectos", () => {
       )
       .mockRejectedValueOnce("raro");
 
-    await expect(aplicarRetencionProyectos(r)).rejects.toThrow(
+    await expect(aplicarRetencionProyectos(r, RET)).rejects.toThrow(
       /incompleta \(2 de 3\):\nrestic.*\nlock\nraro/s,
     );
 
@@ -299,7 +302,7 @@ describe("aplicarRetencionProyectos", () => {
     cancelado.name = "AbortError";
     m.olvidar.mockRejectedValueOnce(cancelado);
 
-    await expect(aplicarRetencionProyectos(r)).rejects.toBe(cancelado);
+    await expect(aplicarRetencionProyectos(r, RET)).rejects.toBe(cancelado);
     expect(m.olvidar).toHaveBeenCalledOnce();
   });
 
@@ -313,14 +316,14 @@ describe("aplicarRetencionProyectos", () => {
       elementos: [],
       noCopiados: [{ origen: "/data", motivo: "enlace simbólico" }],
     });
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.olvidar).not.toHaveBeenCalledWith(
       r,
       expect.objectContaining({ politica: "todo" }),
     );
     expect(m.olvidar).toHaveBeenCalledWith(
       r,
-      expect.objectContaining({ politica: "7+4" }),
+      expect.objectContaining({ politica: "programadas" }),
     );
   });
 
@@ -329,7 +332,7 @@ describe("aplicarRetencionProyectos", () => {
       snap({ id: "a", fecha: dias(90), proyectoId: "gone" }),
     ]);
     m.findMany.mockResolvedValue([]);
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.warn).toHaveBeenCalledTimes(1);
     expect(m.olvidar).not.toHaveBeenCalledWith(
       r,
@@ -337,14 +340,14 @@ describe("aplicarRetencionProyectos", () => {
     );
     expect(m.olvidar).toHaveBeenCalledWith(
       r,
-      expect.objectContaining({ politica: "7+4" }),
+      expect.objectContaining({ politica: "programadas" }),
     );
   });
 
   it("no llama a olvidar 'todo' si no hay purgas", async () => {
     m.listar.mockResolvedValue([]);
     m.findMany.mockResolvedValue([]);
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.olvidar).not.toHaveBeenCalled();
   });
 });

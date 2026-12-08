@@ -98,7 +98,7 @@ export async function hacerCopia(
     await copiarTraefikServidores(carpeta);
     const resumen = await conRestic(config, signal, async (r) => {
       const res = await crearSnapshot(r, carpeta);
-      if (retencion) await aplicarRetencion(r);
+      if (retencion) await aplicarRetencion(r, config.retencion);
       return res;
     });
     await prisma.backup.update({

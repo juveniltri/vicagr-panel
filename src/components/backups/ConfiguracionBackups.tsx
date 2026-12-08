@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   guardarProgramacionBackupAction,
+  guardarRetencionBackupAction,
   lanzarCopiaBackupAction,
   obtenerKitBackupAction,
 } from "@/app/(panel)/actions";
@@ -208,6 +209,7 @@ export function ConfiguracionBackups({
             />
           </div>
         </div>
+        <FormRetencion retencion={config.retencion} />
       </Tarjeta>
 
       <Tarjeta titulo="Historial">
@@ -228,6 +230,76 @@ export function ConfiguracionBackups({
         />
       )}
     </div>
+  );
+}
+
+type Retencion = ConfiguracionBackupVista["retencion"];
+
+const CAMPOS_RETENCION: [keyof Retencion, string, number, number][] = [
+  ["diarias", "Diarias", 1, 90],
+  ["semanales", "Semanales", 0, 52],
+  ["mensuales", "Mensuales", 0, 60],
+];
+
+function FormRetencion({ retencion }: { retencion: Retencion }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [isPending, startTransition] = useTransition();
+  const [valores, setValores] = useState(retencion);
+  const [vista, setVista] = useState(retencion);
+  if (vista !== retencion) {
+    setVista(retencion);
+    setValores(retencion);
+  }
+
+  const guardar = (e: React.FormEvent) => {
+    e.preventDefault();
+    startTransition(async () => {
+      const result = await guardarRetencionBackupAction(valores);
+      if (result && "error" in result) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Retención guardada");
+      router.refresh();
+    });
+  };
+
+  return (
+    <form onSubmit={guardar} className="flex flex-col gap-2">
+      <p className="font-body text-xs text-text-muted">
+        Copias programadas que se conservan: la última de cada día, semana y
+        mes. Las manuales y las previas a restaurar duran 30 días.
+      </p>
+      <div className="flex flex-wrap items-end gap-3">
+        {CAMPOS_RETENCION.map(([clave, etiqueta, min, max]) => (
+          <label
+            key={clave}
+            className="flex flex-col gap-1 font-body text-xs text-text-muted"
+          >
+            {etiqueta}
+            <input
+              type="number"
+              min={min}
+              max={max}
+              required
+              value={valores[clave]}
+              onChange={(e) =>
+                setValores({ ...valores, [clave]: Number(e.target.value) })
+              }
+              className="w-20 min-h-10 px-3 font-body text-[13px] text-text-primary bg-background border border-border-strong rounded-[var(--radius-md)]"
+            />
+          </label>
+        ))}
+        <button
+          type="submit"
+          disabled={isPending}
+          className="inline-flex items-center min-h-10 px-4 rounded-[var(--radius-md)] border border-border-strong font-body text-[12.5px] text-text-secondary hover:text-text-primary hover:bg-elevated disabled:opacity-50"
+        >
+          Guardar retención
+        </button>
+      </div>
+    </form>
   );
 }
 
