@@ -31,4 +31,17 @@ describe("EtiquetaServidor", () => {
     expect(etiqueta).toHaveClass("text-error-text");
     expect(etiqueta).toHaveTextContent("vps-prod (sin conexión)");
   });
+
+  it("como texto, sin borde, avisa igual cuando no responde", () => {
+    render(
+      <EtiquetaServidor
+        servidor={{ nombre: "vps-prod", sinConexion: true }}
+        variante="texto"
+      />,
+    );
+    const texto = screen.getByTitle("El servidor vps-prod no responde");
+    expect(texto).not.toHaveClass("border");
+    expect(texto).toHaveClass("text-error-text");
+    expect(texto).toHaveTextContent("vps-prod (sin conexión)");
+  });
 });

@@ -181,7 +181,9 @@ export function DominiosPanel({
     router.refresh();
   }
 
-  const campo = (clave: Exclude<keyof Formulario, "mw" | "cloudflare" | "soloCloudflare">) => ({
+  const campo = (
+    clave: Exclude<keyof Formulario, "mw" | "cloudflare" | "soloCloudflare">,
+  ) => ({
     value: form[clave],
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
       setForm({ ...form, [clave]: e.target.value }),

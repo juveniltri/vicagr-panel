@@ -42,7 +42,7 @@ export function FilaProyecto({
   conServidores = false,
 }: {
   p: ProyectoResumen;
-  // Without any Servidor every Proyecto is local: the tag would say nothing.
+  // Without any Servidor every Proyecto is local: the column would say nothing.
   conServidores?: boolean;
 }) {
   const router = useRouter();
@@ -73,11 +73,6 @@ export function FilaProyecto({
           <StatusBadge estado={p.estado} />
           <span className="font-semibold">{p.nombre}</span>
         </Link>
-        {conServidores && (
-          <span className="block mt-1 ml-[22px]">
-            <EtiquetaServidor servidor={p.servidor} />
-          </span>
-        )}
         {error && (
           <p role="alert" className="mt-1 text-[11.5px] text-error-text">
             {error}
@@ -85,6 +80,11 @@ export function FilaProyecto({
         )}
       </td>
       <td className="px-3 py-3 text-text-secondary">{p.tipo}</td>
+      {conServidores && (
+        <td className="px-3 py-3">
+          <EtiquetaServidor servidor={p.servidor} variante="texto" />
+        </td>
+      )}
       <td className="px-3 py-3">
         {p.dominio ? (
           <span className="flex items-center gap-2">

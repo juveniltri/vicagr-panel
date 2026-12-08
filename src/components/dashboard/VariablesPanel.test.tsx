@@ -36,11 +36,9 @@ vi.mock("next/dynamic", () => ({
 }));
 
 vi.mock("@/app/(panel)/actions", () => ({
-  cargarVariablesAction: vi
-    .fn()
-    .mockResolvedValue({
-      contenido: "DATABASE_URL=postgres://secret\nJWT_SECRET=abc123",
-    }),
+  cargarVariablesAction: vi.fn().mockResolvedValue({
+    contenido: "DATABASE_URL=postgres://secret\nJWT_SECRET=abc123",
+  }),
   sincronizarVariablesAction: vi
     .fn()
     .mockResolvedValue({ guardadas: 2, eliminadas: 0, invalidas: [] }),
