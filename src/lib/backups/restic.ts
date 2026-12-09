@@ -246,7 +246,6 @@ export async function olvidar(
   r: Restic,
   p:
     | { etiquetas: string[]; politica: "programadas"; retencion: Retencion }
-    | { etiquetas: string[]; politica: "30d" }
     | { etiquetas: string[]; politica: "todo"; ids?: string[] },
 ): Promise<void> {
   const conTope = conLimite(r, LIMITE_RETENCION_MS);
@@ -263,9 +262,7 @@ export async function olvidar(
     p.etiquetas.join(","),
     "--group-by",
     "host,paths",
-    ...(p.politica === "programadas"
-      ? argsRetencion(p.retencion)
-      : ["--keep-within", "30d"]),
+    ...argsRetencion(p.retencion),
   ]);
 }
 
