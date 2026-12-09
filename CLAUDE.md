@@ -30,6 +30,10 @@ CI en verde, también para administradores; sin force-push ni borrado). Con
 GitHub borra la rama de trabajo al mergear. Los ajustes del repositorio (protección, auto-merge)
 los cambia el usuario: Claude Code tiene bloqueado modificarlos.
 
+Dependencias: Renovate (`renovate.json`) abre los lunes PRs contra `develop` (menores agrupadas, mayores
+solo con aprobación en el Dependency Dashboard, mayores de imágenes Docker desactivadas) y los de seguridad
+al momento. Lee su config de la rama por defecto (`master`): un cambio en `renovate.json` vale tras la release.
+
 ### Commits — Conventional Commits
 
 ```
