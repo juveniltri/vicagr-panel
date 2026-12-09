@@ -75,8 +75,10 @@ Resueltos en la 3.2.0 (`feature/3.2.0`):
 - [ ] **Registro de actividad** — quién lanzó un deploy/rollback, borró o editó un proyecto o cambió variables (hoy solo `Deploy.origen`).
 - [x] **Login con Pocket ID** — 2.5.0; guía en `production.md` § F. Solo para el equipo: los usuarios de los CRMs siguen en cada CRM.
 - [ ] **2FA (TOTP)** en el login. Se puede omitir si Pocket ID cubre el acceso con passkeys, salvo para el login local de respaldo.
-- [ ] **Backups — más adelante**: cambiar la clave de cifrado, retención configurable y `restic check` periódico.
-- [ ] **Versiones mayores** en una rama propia: TypeScript 7, ESLint 10, Vitest 5, commitlint 21, jsdom 30.
+- [ ] **Backups — más adelante**: cambiar la clave de cifrado y `restic check` periódico (la retención configurable llegó en la 3.3.0).
+- [ ] **Desplegar una rama, un commit o un tag a elección** — hoy el deploy va siempre a la rama del Proyecto (o al sha del webhook o del rollback). Elegir en el momento qué desplegar: otra rama, un commit concreto o un tag (`v1.2.0`).
+- [ ] **Validar `rama` con Zod** (formato de ref de git): hoy es `z.string()`. Sin riesgo explotable (va tras `--` y en un refspec con `+`), señalado en el `/security-review` de la 3.3.0.
+- [ ] **Versiones mayores** en una rama propia: TypeScript 7, ESLint 10, Vitest 5, commitlint 21, jsdom 30, Sentry 11 (quita los 5 avisos moderate de `glob`/`minimatch`).
 
 ---
 
