@@ -1,0 +1,46 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "baseBranchPatterns": ["develop"],
+  "timezone": "Europe/Madrid",
+  "schedule": ["before 7am on monday"],
+  "prConcurrentLimit": 5,
+  "vulnerabilityAlerts": {
+    "schedule": ["at any time"],
+    "labels": ["seguridad"]
+  },
+  "packageRules": [
+    {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "menores"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "actions"
+    },
+    {
+      "description": "Node, PostgreSQL y Traefik suben de versión mayor a mano: PostgreSQL exige dump/restore y Traefik v4 cambiaría la config.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Imagen del contenedor auxiliar de las copias",
+      "customType": "regex",
+      "managerFilePatterns": ["/^src/lib/backups/comandos\\.ts$/"],
+      "matchStrings": ["\"(?<depName>busybox):(?<currentValue>[0-9.]+)\""],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}
