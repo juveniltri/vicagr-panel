@@ -5,6 +5,64 @@ Novedades. Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES
 cada versión con su fecha, un resumen de una línea y los apartados Novedades,
 Correcciones y Seguridad.
 
+## [3.3.0] - 2026-12-09
+
+Servidores remotos: el Panel despliega, vigila y copia Proyectos en otros VPS. Además, deploys
+más rápidos y retención de backups configurable.
+
+### Novedades
+
+- **Servidores remotos**: Configuración → Servidores da de alta otros VPS por SSH (por Tailscale,
+  sin abrir puertos en el Panel). **Probar conexión** dice qué paso falla y **Preparar servidor**
+  levanta allí Traefik. El Dashboard muestra la CPU, RAM, disco y contenedores de cada servidor, y
+  llega un aviso «Servidor sin conexión» o «Servidor recuperado». Guía en `production.md` § G.
+- **Proyectos en un servidor**: al crear un Proyecto se elige dónde vive (después no se cambia).
+  Valen todos los tipos, también desde repositorio: el Panel descarga el código y lo envía al
+  servidor, que no necesita acceso a GitHub. Tienen dominios con certificado, Volúmenes con su
+  gestor de ficheros, logs, acciones y avisos de caída como los del Panel. La lista de Proyectos
+  tiene columna y filtro **Servidor**.
+- **Copias de los Proyectos remotos**: sus BDs y carpetas de datos entran en la copia diaria y en
+  «Copia ahora», y la copia del Panel guarda los certificados de cada servidor. Por ahora se
+  restauran a mano (`docs/recuperacion.md`); desde el Panel llegará en una versión próxima.
+- **Auto-deploy por sondeo**: cada 2 minutos el Panel mira si hay commits nuevos en la rama de los
+  Proyectos con auto-deploy y los despliega. Sirve para un Panel al que GitHub no llega (tras NAT).
+  Se ajusta o desactiva en Configuración → Deploys.
+- **Deploys más rápidos**: solo se descarga la rama, la limpieza de imágenes va después del
+  «Deploy completado», un deploy sin cambios no espera los 10 s de observación y los Proyectos
+  Node.js reutilizan las dependencias si no cambia `package.json`. El log acaba con una línea
+  **⏱ Tiempos** que dice cuánto tardó cada fase.
+- **Retención de backups configurable**: copias diarias, semanales y mensuales que se conservan
+  (7/4/6 por defecto) en Configuración → Backups → Programación.
+- **Aviso de copia no ejecutada**: si dos horas después de la hora programada la copia diaria no
+  ha empezado, llega un aviso con el motivo, una vez al día.
+- **Avisos por ntfy**: un webhook a `ntfy.sh` o a un ntfy propio llega con título, etiquetas y
+  prioridad alta en los fallos.
+- **Recoger las copias locales desde un NAS** con `rsync` y permiso solo de lectura
+  (`production.md` § A12).
+
+### Correcciones
+
+- **Builds con BuildKit**: la imagen del Panel no traía `buildx` y los Proyectos se construían con
+  el builder antiguo, más lento y sin caché.
+- **Las copias manuales y previas a restaurar caducan a los 30 días**, como decía la pantalla:
+  antes, la última de cada elemento podía quedarse para siempre.
+
+### Seguridad
+
+- **Traefik 3.8.1**, con 6 vulnerabilidades corregidas.
+- Dependencias actualizadas (entre otras, `cross-spawn`, `effect`, `dompurify` y Next.js 16.5):
+  ningún aviso alto en lo que va en producción.
+- La conexión con los servidores comprueba su huella SSH y la clave privada solo vive en la
+  memoria del Panel.
+
+### Al actualizar
+
+- Migraciones (se aplican solas al arrancar). Traefik pasa a la 3.8.1 y se reinicia: unos segundos
+  sin servicio. Pasos en `production.md` § B1d.
+- En la primera copia nocturna se borran las copias manuales y previas a restaurar de más de 30
+  días, y las programadas pasan a guardar también 6 mensuales.
+- El primer deploy de cada Proyecto Node.js tarda lo de siempre; los siguientes ya usan la caché.
+
 ## [3.2.0] - 2026-11-16
 
 Secreto de webhook por Proyecto, CSP estricta, actualizaciones sin construir en la VPS y

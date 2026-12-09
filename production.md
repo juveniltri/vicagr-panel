@@ -325,12 +325,26 @@ Las versiones anteriores a la 3.2.0 no tienen imagen publicada: para volver a un
 Los Proyectos redesplegados con la versión nueva siguen funcionando; vuelve a desplegarlos si
 algo de su configuración depende de la versión anterior.
 
-### B1d. A la próxima versión (servidores remotos y copias)
+### B1d. A la 3.3.0 (servidores remotos, copias y deploys más rápidos)
 
-Hay una migración (se aplica sola al arrancar). Las copias programadas pasan a conservar también
-6 mensuales: el repositorio crece algo; ajústalo en Configuración → Backups si hace falta. Para
-recoger las copias locales desde otra máquina, § A12 «Recoger las copias desde otra máquina»
-(opcional; el `group_add` del gid 1500 no hace nada si ese grupo no existe).
+No hay variables nuevas obligatorias. Sigue § B1 con `PANEL_VERSION=3.3.0`; además:
+
+- Hay migraciones (se aplican solas al arrancar).
+- `docker compose up -d` pasa Traefik a la v3.8.1 y lo reinicia: los dominios de la VPS dejan de
+  responder unos segundos. Hazlo en un momento tranquilo y comprueba después que los certificados
+  siguen en verde en el Dashboard.
+- Retención: las copias programadas pasan a conservar también 6 mensuales (el repositorio crece
+  algo; ajústalo en Configuración → Backups) y, en la primera copia nocturna, se borran las
+  manuales y previas a restaurar de más de 30 días. Si alguna debe conservarse, sácala antes del
+  repositorio con `restic dump` (`docs/recuperacion.md`).
+- Los Proyectos se construyen con BuildKit (la imagen trae `buildx`). El primer deploy de cada
+  Proyecto Node.js tarda lo de siempre; los siguientes reutilizan `npm ci` si no cambia
+  `package.json`. El log acaba con la línea `⏱ Tiempos`.
+- Opcional: recoger las copias locales desde otra máquina, § A12 «Recoger las copias desde otra
+  máquina». `BACKUPS_GID` solo hace falta si el grupo `vicagr-copias` no tiene el gid 1500; si ese
+  grupo no existe, el `group_add` no hace nada.
+- Opcional: servidores remotos, § G. Los servidores ya preparados con un Panel de desarrollo
+  siguen con su versión de Traefik hasta que se pulse otra vez **Preparar servidor**.
 
 ### B1c. A la 3.2.0 (imagen publicada, CSP estricta y secreto de webhook por Proyecto)
 
