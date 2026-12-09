@@ -358,8 +358,8 @@ en otra salen como «No se copia» (solo la exterior es elemento). Cada parte es
 la clave>`, `c:<backupId>`, `o:<programado|manual|antes_de_restaurar>` (`etiquetasCopia`). Los datos se leen con un
 contenedor `vicagr-backup-*` (`busybox:1.37.0`, `tar --numeric-owner`); límites 60 min por BD y 12 h por carpeta.
 La copia diaria encadena Panel y luego cada Proyecto con `backupsHabilitados` bajo un único bloqueo (cancelable);
-sin contenedores se salta. Retención por par `(p, e)`: programadas según la configurada, manuales y previas 30 días
-(`--group-by host,paths`), un solo `prune` al final. Se purgan los de un Proyecto eliminado o un elemento
+sin contenedores se salta. Retención por par `(p, e)`: programadas según la configurada (`--group-by host,paths`),
+manuales y previas a los 30 días desde hoy, por id (`--keep-within` cuenta desde la última del grupo), un solo `prune` al final. Se purgan los de un Proyecto eliminado o un elemento
 desaparecido a los 30 días, salvo si el Proyecto tiene algún «No se copia», no hay detección válida o la BD no tiene
 Proyectos; «Borrar también sus copias ahora» al eliminar las olvida al momento. Restaurar (`restaurarProyecto.ts`):
 copia previa de lo que se sustituye, se paran los Servicios (salvo las BDs), se vacía y extrae cada carpeta y se

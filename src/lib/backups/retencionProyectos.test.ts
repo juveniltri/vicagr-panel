@@ -73,7 +73,7 @@ function snap(p: Partial<SnapshotProyecto>): SnapshotProyecto {
 const RET = { diarias: 7, semanales: 4, mensuales: 6 };
 
 describe("planRetencion", () => {
-  it("emite programadas por elemento y 30d por cada otro origen presente", () => {
+  it("emite la retención programada por elemento", () => {
     const plan = planRetencion(
       [
         snap({ id: "a" }),
@@ -92,14 +92,41 @@ describe("planRetencion", () => {
       politica: "programadas",
     });
     expect(plan.olvidos).toContainEqual({
-      etiquetas: ["p:p1", "e:h1", "o:manual"],
-      politica: "30d",
-    });
-    expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h2", "o:programado"],
       politica: "programadas",
     });
-    expect(plan.olvidos).toHaveLength(3);
+    expect(plan.olvidos).toHaveLength(2);
+  });
+
+  // restic's --keep-within counts from the newest snapshot of the group: a lone
+  // manual copy would never expire.
+  it("caduca las manuales y previas a los 30 días contados desde hoy", () => {
+    const plan = planRetencion(
+      [
+        snap({ id: "prog", fecha: dias(90) }),
+        snap({ id: "man-vieja", fecha: dias(31), origen: "manual" }),
+        snap({ id: "man-nueva", fecha: dias(29), origen: "manual" }),
+        snap({ id: "previa", fecha: dias(60), origen: "antes_de_restaurar" }),
+      ],
+      {
+        proyectosExistentes: new Set(["p1"]),
+        detectados: new Map([["p1", new Set(["h1"])]]),
+        ahora: AHORA,
+      },
+    );
+    expect(plan.purgas.sort()).toEqual(["man-vieja", "previa"]);
+  });
+
+  it("caduca las manuales viejas aunque la detección haya fallado", () => {
+    const plan = planRetencion(
+      [snap({ id: "a", fecha: dias(40), origen: "manual" })],
+      {
+        proyectosExistentes: new Set(["p1"]),
+        detectados: new Map([["p1", null]]),
+        ahora: AHORA,
+      },
+    );
+    expect(plan.purgas).toEqual(["a"]);
   });
 
   it("purga un Proyecto inexistente cuyo último snapshot tiene más de 30 días", () => {
@@ -250,9 +277,14 @@ describe("aplicarRetencionProyectos", () => {
     );
   });
 
-  it("las manuales van con 30 días y sin la retención programada", async () => {
+  it("las manuales caducadas se olvidan por id", async () => {
     m.listar.mockResolvedValue([
-      snap({ id: "a", hashElemento: hashClave("datos:x"), origen: "manual" }),
+      snap({
+        id: "a",
+        hashElemento: hashClave("datos:x"),
+        origen: "manual",
+        fecha: new Date(Date.now() - 40 * 86_400_000),
+      }),
     ]);
     m.findMany.mockResolvedValue([
       { id: "p1", nombre: "web", cliente: { slug: "uno" } },
@@ -264,8 +296,9 @@ describe("aplicarRetencionProyectos", () => {
     });
     await aplicarRetencionProyectos(r, RET);
     expect(m.olvidar).toHaveBeenCalledWith(r, {
-      etiquetas: ["p:p1", `e:${hashClave("datos:x")}`, "o:manual"],
-      politica: "30d",
+      etiquetas: [],
+      politica: "todo",
+      ids: ["a"],
     });
   });
 

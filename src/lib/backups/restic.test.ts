@@ -174,7 +174,8 @@ describe("comandos", () => {
     ],
     [
       "olvidar",
-      () => olvidar(r, { etiquetas: ["proyecto"], politica: "30d" }),
+      () =>
+        olvidar(r, { etiquetas: ["proyecto"], politica: "todo", ids: ["a"] }),
       LIMITE_RETENCION_MS,
     ],
     ["podar", () => podar(r), LIMITE_PODA_MS],
@@ -427,14 +428,13 @@ describe("snapshots de Proyectos", () => {
     expect(mockEjecutar.mock.calls[1]![1].at(-1)).toBe("proyecto");
   });
 
-  it("olvidar: programadas, 30d y todo (solo por ids)", async () => {
+  it("olvidar: programadas y todo (solo por ids)", async () => {
     mockEjecutar.mockResolvedValue("[]");
     await olvidar(r, {
       etiquetas: ["proyecto", "p:1"],
       politica: "programadas",
       retencion: { diarias: 7, semanales: 4, mensuales: 6 },
     });
-    await olvidar(r, { etiquetas: ["proyecto"], politica: "30d" });
     await olvidar(r, {
       etiquetas: ["proyecto"],
       politica: "todo",
@@ -456,18 +456,14 @@ describe("snapshots de Proyectos", () => {
       "--keep-monthly",
       "6",
     ]);
-    expect(mockEjecutar.mock.calls[1]![1].slice(-2)).toEqual([
-      "--keep-within",
-      "30d",
-    ]);
-    expect(mockEjecutar.mock.calls[2]![1]).toEqual([
+    expect(mockEjecutar.mock.calls[1]![1]).toEqual([
       ...base,
       "forget",
       "--json",
       "a",
       "b",
     ]);
-    expect(mockEjecutar).toHaveBeenCalledTimes(3);
+    expect(mockEjecutar).toHaveBeenCalledTimes(2);
   });
 
   it("podar y volcarSnapshot", async () => {

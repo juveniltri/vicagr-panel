@@ -21,7 +21,7 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 const GRACIA_PURGA_MS = 30 * DIA_MS;
 
 export type PlanRetencion = {
-  olvidos: { etiquetas: string[]; politica: "programadas" | "30d" }[];
+  olvidos: { etiquetas: string[]; politica: "programadas" }[];
   purgas: string[];
 };
 
@@ -70,19 +70,19 @@ export function planRetencion(
         plan.purgas.push(...delElemento.map((s) => s.id));
         continue;
       }
-      const base = [`p:${proyectoId}`, `e:${hash}`];
       plan.olvidos.push({
-        etiquetas: [...base, "o:programado"],
+        etiquetas: [`p:${proyectoId}`, `e:${hash}`, "o:programado"],
         politica: "programadas",
       });
-      for (const origen of ["manual", "antes_de_restaurar"] as const) {
-        if (delElemento.some((s) => s.origen === origen)) {
-          plan.olvidos.push({
-            etiquetas: [...base, `o:${origen}`],
-            politica: "30d",
-          });
-        }
-      }
+      // By id, not with restic's --keep-within: that counts from the newest
+      // snapshot of the group, so a lone manual copy would never expire.
+      plan.purgas.push(
+        ...delElemento
+          .filter(
+            (s) => s.origen !== "programado" && s.fecha.getTime() < limite,
+          )
+          .map((s) => s.id),
+      );
     }
   }
   return plan;
@@ -136,15 +136,7 @@ export async function aplicarRetencionProyectos(
     detectados,
     ahora: new Date(),
   });
-  const pasos = plan.olvidos.map(
-    (o) => () =>
-      olvidar(
-        r,
-        o.politica === "programadas"
-          ? { ...o, politica: o.politica, retencion }
-          : { ...o, politica: o.politica },
-      ),
-  );
+  const pasos = plan.olvidos.map((o) => () => olvidar(r, { ...o, retencion }));
   if (plan.purgas.length > 0) {
     pasos.push(() =>
       olvidar(r, { etiquetas: [], politica: "todo", ids: plan.purgas }),
