@@ -1,8 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
-    tsconfigPaths: true,
+    // Not tsconfigPaths: since Vite 8.1 vi.mock("@/…") stops matching the
+    // imports it resolves, and the real module loads instead of the mock.
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
   test: {
     globals: true,
