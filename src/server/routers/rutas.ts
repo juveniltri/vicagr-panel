@@ -9,7 +9,7 @@ import {
   middlewaresEntradaSchema,
   middlewaresSchema,
 } from "@/lib/schemas/middlewares";
-import { leerCertificados } from "@/lib/ssl/acme";
+import { certificadosDelServidor } from "@/lib/ssl/acme";
 import {
   contextoCloudflare,
   generarConfigProyecto,
@@ -198,7 +198,7 @@ export const rutasRouter = router({
           where: { proyectoId: proyecto.id },
           orderBy: { creadoEn: "asc" },
         }),
-        leerCertificados(),
+        certificadosDelServidor(proyecto.servidorId ?? null),
         contextoCloudflare(),
       ]);
       const rutas = filas.map((r) => ({

@@ -76,7 +76,10 @@ const m = vi.hoisted(() => ({
   restaurarProyecto: vi.fn(),
   cancelarOp: vi.fn(),
   restaurando: vi.fn(),
+  destinoDe: vi.fn(),
 }));
+const LOCAL = vi.hoisted(() => ({ servidorId: null, nombre: "local" }));
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: m.destinoDe }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     configuracionBackup: {
@@ -140,7 +143,7 @@ vi.mock("@/lib/backups/operacion", async (o) => ({
 
 import { auth } from "@/lib/auth";
 import { BackupsNoConfigurados } from "@/lib/backups/configuracion";
-import { NadaQueCopiar } from "@/lib/backups/ciclo";
+import { NadaQueCopiar, SinAccesoDocker } from "@/lib/backups/ciclo";
 import { OperacionEnCurso } from "@/lib/backups/operacion";
 import { ProyectoRestaurando } from "@/lib/backups/restaurando";
 import {
@@ -166,6 +169,7 @@ beforeEach(async () => {
   fsm.stat.mockResolvedValue({ isDirectory: () => true });
   fsm.access.mockResolvedValue(undefined);
   fsm.statfs.mockResolvedValue({ bavail: 1000, bsize: 4096 });
+  m.destinoDe.mockResolvedValue(LOCAL);
 });
 
 const s3Input = {
@@ -368,6 +372,34 @@ describe("programación y operaciones", () => {
       caller().backups.guardarProgramacion({ habilitado: true, hora: 3 }),
     ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
   });
+  it("guardarRetencion guarda los tres valores", async () => {
+    await caller().backups.guardarRetencion({
+      diarias: 10,
+      semanales: 0,
+      mensuales: 12,
+    });
+    const datos = {
+      retencionDiarias: 10,
+      retencionSemanales: 0,
+      retencionMensuales: 12,
+    };
+    expect(m.configUpsert).toHaveBeenCalledWith({
+      where: { id: "default" },
+      create: { id: "default", ...datos },
+      update: datos,
+    });
+  });
+  it.each([
+    [{ diarias: 0, semanales: 4, mensuales: 6 }],
+    [{ diarias: 7, semanales: -1, mensuales: 6 }],
+    [{ diarias: 7, semanales: 4, mensuales: 61 }],
+    [{ diarias: 1.5, semanales: 4, mensuales: 6 }],
+  ])("retención fuera de rango: BAD_REQUEST %o", async (r) => {
+    await expect(caller().backups.guardarRetencion(r)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(m.configUpsert).not.toHaveBeenCalled();
+  });
   it("hora fuera de 0-23: BAD_REQUEST", async () => {
     await expect(
       caller().backups.guardarProgramacion({ habilitado: false, hora: 24 }),
@@ -426,6 +458,7 @@ describe("backups.obtenerConfiguracion", () => {
     expect(await caller().backups.obtenerConfiguracion()).toEqual({
       habilitado: false,
       hora: 3,
+      retencion: { diarias: 7, semanales: 4, mensuales: 6 },
       tipoDestino: null,
       s3: {
         endpoint: null,
@@ -484,6 +517,17 @@ describe("backups.obtenerConfiguracion", () => {
         { nombre: "—", resultado: "en_curso" },
       ],
     });
+  });
+
+  it("devuelve la retención guardada", async () => {
+    m.configFind.mockResolvedValue({
+      tipoDestino: "s3",
+      retencionDiarias: 14,
+      retencionSemanales: 0,
+      retencionMensuales: 12,
+    });
+    const c = await caller().backups.obtenerConfiguracion();
+    expect(c.retencion).toEqual({ diarias: 14, semanales: 0, mensuales: 12 });
   });
 
   it("destino local: espacio libre de la carpeta (bavail * bsize)", async () => {
@@ -961,6 +1005,86 @@ describe("backups por Proyecto", () => {
     m.restaurando.mockReturnValue(false);
   });
 
+  describe("Proyecto en un servidor remoto", () => {
+    const REMOTO = { servidorId: "srv-1", nombre: "vps-1" };
+    beforeEach(() => {
+      m.proyectoFind.mockResolvedValue({
+        id: "p1",
+        nombre: "web",
+        backupsHabilitados: true,
+        servidorId: "srv-1",
+        cliente: { slug: "acme" },
+      });
+      m.destinoDe.mockResolvedValue(REMOTO);
+      m.elementoFindMany.mockResolvedValue([]);
+      m.detectar.mockResolvedValue({
+        valida: true,
+        elementos: [bd],
+        noCopiados: [],
+      });
+    });
+
+    it("detecta sus elementos en su servidor", async () => {
+      const res = await caller().backups.elementosProyecto({
+        proyectoId: "p1",
+      });
+      expect(m.destinoDe).toHaveBeenCalledWith(
+        expect.objectContaining({ servidorId: "srv-1" }),
+      );
+      expect(m.detectar).toHaveBeenCalledWith("acme", "web", REMOTO);
+      expect(res.elementos).toEqual([
+        { clave: bd.clave, tipo: "bd", incluido: true },
+      ]);
+    });
+
+    it("con el servidor sin conexión lo dice en vez de fallar", async () => {
+      m.destinoDe.mockRejectedValue(new Error("ssh: timeout"));
+      const res = await caller().backups.elementosProyecto({
+        proyectoId: "p1",
+      });
+      expect(m.detectar).not.toHaveBeenCalled();
+      expect(res.valida).toBe(false);
+      expect(res.errorDeteccion).toBe(
+        "No se pudo conectar con el servidor del Proyecto",
+      );
+    });
+
+    it("se puede copiar", async () => {
+      m.copiarProyecto.mockResolvedValue({ id: "b1" });
+      expect(
+        await caller().backups.copiarProyecto({ proyectoId: "p1" }),
+      ).toEqual({ id: "b1" });
+    });
+
+    it("sin acceso a su Docker: PRECONDITION_FAILED con el motivo", async () => {
+      m.copiarProyecto.mockRejectedValue(
+        new SinAccesoDocker("No se pudo consultar Docker en el servidor vps-1"),
+      );
+      await expect(
+        caller().backups.copiarProyecto({ proyectoId: "p1" }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "No se pudo consultar Docker en el servidor vps-1",
+      });
+    });
+
+    // TODO(multiservidor PR 6): restoring a Servidor's Proyectos.
+    it("aún no deja restaurarlo", async () => {
+      await expect(
+        caller().backups.restaurarProyecto({
+          proyectoId: "p1",
+          copiaId: COPIA,
+          claves: ["bd:app"],
+          confirmacion: "web",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: expect.stringMatching(/servidor remoto/),
+      });
+      expect(m.restaurarProyecto).not.toHaveBeenCalled();
+    });
+  });
+
   describe("elementosProyecto", () => {
     it("marca incluidos salvo los desmarcados y devuelve la última copia", async () => {
       m.detectar.mockResolvedValue({
@@ -978,7 +1102,7 @@ describe("backups por Proyecto", () => {
       const res = await caller().backups.elementosProyecto({
         proyectoId: "p1",
       });
-      expect(m.detectar).toHaveBeenCalledWith("acme", "web");
+      expect(m.detectar).toHaveBeenCalledWith("acme", "web", LOCAL);
       expect(res).toEqual({
         habilitado: true,
         valida: true,

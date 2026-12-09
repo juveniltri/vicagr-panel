@@ -105,7 +105,8 @@ Objetivo: poner en marcha el Proyecto con el último commit de su rama y seguir 
    (construir las imágenes y levantar los contenedores) y **Red y proxy** (conectar la red del
    Cliente y Traefik).
 3. Al terminar, el estado pasa a **running** y el deploy queda en la pestaña **Deploys** con su
-   commit, su duración y su log completo («Ver output»).
+   commit, su duración y su log completo («Ver output»). La última línea del log (⏱ Tiempos) dice
+   cuánto tardó cada fase: si un deploy va lento, ahí se ve si es git, el build o el arranque.
 4. Si un deploy se alarga o te has equivocado de rama, pulsa **Cancelar deploy** y confirma. El
    Proyecto vuelve al estado real de sus contenedores.
 5. Un deploy que supera el tiempo máximo (Configuración → Deploys, 30 minutos por defecto) se
@@ -124,6 +125,12 @@ Objetivo: poner en marcha el Proyecto con el último commit de su rama y seguir 
 ## 4. Activar el auto-deploy con el webhook de GitHub
 
 Objetivo: que cada push a la rama del Proyecto lo despliegue solo.
+
+> **Sin webhook también funciona.** Cada 2 minutos el Panel pregunta a GitHub por el último commit
+> de la rama de cada Proyecto con **Auto-deploy** y, si hay uno nuevo, lo despliega con origen
+> «sondeo». Basta con activar el interruptor del paso 4. El webhook solo hace falta si quieres que el
+> deploy empiece al momento, y GitHub solo puede llamar al Panel si se llega a él desde Internet.
+> Ver «Sin webhook: el sondeo» más abajo.
 
 1. Ve a **Configuración → Webhook de GitHub** y copia los datos que muestra.
 2. En GitHub, en el repositorio: **Settings → Webhooks → Add webhook**.
@@ -157,12 +164,26 @@ su secreto, en GitHub hace falta un webhook por Proyecto, cada uno con su secret
 
 ![Resumen de un Proyecto con el interruptor de Auto-deploy](../public/guia/proyecto-resumen.png)
 
+### Sin webhook: el sondeo
+
+- El intervalo se cambia en **Configuración → Deploys** («Buscar commits nuevos cada»), entre 1 y
+  60 minutos. Con 0 se desactiva y solo queda el webhook.
+- Un repositorio privado necesita una **credencial SSH** asignada al Proyecto, la misma que usa el
+  deploy.
+- La primera comprobación tras activar el Auto-deploy, cambiar la rama o el repositorio solo
+  apunta en qué commit está la rama: los commits anteriores no se despliegan solos.
+- Un rollback se respeta: el sondeo solo despliega cuando llega un commit nuevo a la rama.
+- Si el webhook también llega, el commit se despliega una sola vez.
+
 ### Si algo falla
 
 - **En Recent Deliveries no aparece nada**: GitHub no ha llamado al Panel; revisa la Payload URL.
 - **Aparece con error 401**: el secret no coincide con el de la VPS.
 - **Llega pero no despliega**: el push no era a la rama del Proyecto, o el Auto-deploy está
   desactivado.
+- **Con el sondeo no despliega**: espera al intervalo de Configuración → Deploys (2 minutos por
+  defecto) y comprueba que el Auto-deploy está activo y que el Proyecto tiene la credencial SSH si
+  el repositorio es privado.
 
 ## 5. Añadir variables de entorno
 
@@ -254,8 +275,10 @@ de Traefik fuera de la VPS.
    y, en unos segundos, «Correcta».
 
 Cada copia guarda la base de datos del Panel (Proyectos, variables, usuarios, credenciales,
-historial) y la configuración de Traefik con sus certificados. Se conservan 7 copias diarias y
-4 semanales. Si una copia falla, se avisa por los canales de notificación y en el Dashboard.
+historial) y la configuración de Traefik con sus certificados, también los de cada servidor.
+Se conservan 7 copias diarias, 4 semanales y 6 mensuales; puedes cambiarlo en **Programación**
+(un 0 desactiva las semanales o las mensuales). Si una copia falla, se avisa por los canales de
+notificación y en el Dashboard; también si a las 2 h de su hora la copia del día no ha empezado.
 
 ![Destino de backups SFTP antes de guardarlo](../public/guia/backups-destino.png)
 
@@ -316,8 +339,10 @@ Necesita el destino de la tarea 8.
    pulsa **Copia ahora**: mientras dura, el botón se sustituye por **Cancelar** (pide confirmar).
    La primera copia de una carpeta grande puede tardar horas; las siguientes solo suben lo que
    cambió. Hay un límite de 60 minutos por BD y de 12 horas por carpeta.
-5. Se conservan 7 copias diarias y 4 semanales por elemento; las manuales y las previas a
-   restaurar, 30 días.
+5. Las programadas siguen la retención de Configuración → Backups (7 diarias, 4 semanales y 6
+   mensuales por defecto) por elemento; las manuales y las previas a restaurar, 30 días. Los
+   Proyectos de otro servidor también se copian; restaurarlos desde el Panel llegará más
+   adelante.
 
 ### Lo que nunca se copia
 
@@ -384,7 +409,10 @@ copia suya, por si la causa es un fallo de detección.
   avisa si la última copia de seguridad falló o no hay ninguna correcta en 26 horas.
 - **Contadores**: Proyectos totales, en marcha, parados y con error.
 - **Últimos deploys**: los más recientes de todos los Proyectos, con commit, origen (manual,
-  webhook o rollback), resultado y hace cuánto.
+  webhook, sondeo o rollback), resultado y hace cuánto.
+- **Dónde está cada Proyecto**: si hay servidores dados de alta, «Requiere atención» y «Últimos
+  deploys» marcan cada Proyecto con `local` (la máquina del Panel) o el nombre de su servidor, en
+  rojo y con «!» si ese servidor no responde.
 - **VPS**: estado de PostgreSQL, Docker, Traefik, los certificados (avisa de los que caducan
   pronto) y los backups, y la versión del Panel. Debajo, el uso de CPU, memoria y disco.
 
@@ -392,8 +420,10 @@ copia suya, por si la causa es un fallo de detección.
 
 ![Lista de Proyectos por Cliente](../public/guia/proyectos.png)
 
-- **Filtrar**: por nombre, dominio o repositorio, y por estado (Todos, Error, Deploying,
-  Running, Stopped).
+- **Filtrar**: por nombre, dominio o repositorio, por estado (Todos, Error, Deploying,
+  Running, Stopped) y, si hay servidores dados de alta, por servidor.
+- Con servidores dados de alta, cada Proyecto lleva debajo de su nombre la etiqueta `local` o la
+  de su servidor (también en la cabecera de su detalle).
 - **Nuevo cliente**: abre el formulario de Cliente.
 - Cada **Cliente** es una tarjeta con su red Docker y sus Proyectos. Botones: **+ Proyecto**,
   **Editar** (cambiar el nombre) y **Eliminar** (solo si no tiene Proyectos).
@@ -491,8 +521,9 @@ Según el tipo:
 Avisos al terminar cada deploy, rollback o auto-deploy, y cuando falla una copia de seguridad.
 Cada canal se activa con su casilla y muestra el resultado de su último envío.
 
-- **Webhook**: una URL que recibe el aviso. Si es de Discord o de Slack, el mensaje sale con su
-  formato.
+- **Webhook**: una URL que recibe el aviso. Si es de Discord, de Slack o de ntfy (`ntfy.sh` o un
+  servidor propio llamado `ntfy.<tu dominio>`, con el tema al final: `https://ntfy.sh/mis-avisos`),
+  el mensaje sale con su formato.
 - **Email**: servidor SMTP, puerto, usuario, contraseña, remitente y destinatario. **Enviar
   prueba** manda un correo para comprobarlo.
 - **Telegram**: el token del bot y el chat ID. El token se guarda cifrado; vacío lo mantiene.
@@ -594,7 +625,8 @@ Si aun así no se puede entrar al Panel, hay un **acceso de emergencia** que no 
 - **Red de proyecto**: la red Docker de un Cliente (`cliente-<slug>-network`); aísla sus
   Proyectos de los de otros Clientes.
 - **Deploy**: desplegar o redesplegar un Proyecto desde su repositorio.
-- **Auto-deploy**: deploy automático al hacer push a la rama del Proyecto.
+- **Auto-deploy**: deploy automático al hacer push a la rama del Proyecto, por webhook o por
+  sondeo.
 - **Rollback**: redesplegar un commit anterior.
 - **Proxy**: Traefik, que recibe las visitas y las envía al Proyecto de cada dominio.
 - **Dominio**: el nombre con el que se visita un Proyecto.

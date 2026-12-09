@@ -137,6 +137,7 @@ import {
   leerConfiguracionProxy,
   limpiarOperacionProxyHuerfana,
   OperacionProxyEnCurso,
+  proxyParaServidor,
 } from "./operacion";
 
 const NUEVA: ConfiguracionProxy = {
@@ -226,6 +227,31 @@ describe("lanzarAplicacionProxy", () => {
 
     expect(bd.fila?.estado).toBe("error");
     expect(bd.fila?.mensaje).toMatch(/BD caída/);
+  });
+});
+
+describe("proxyParaServidor", () => {
+  it("da la configuración aplicada, el token descifrado y las opciones de ACME", async () => {
+    await (
+      await lanzarAplicacionProxy(NUEVA, "cf-secreto")
+    ).terminado;
+
+    expect(await proxyParaServidor()).toEqual({
+      config: NUEVA,
+      opciones: {
+        acmeStorage: "/letsencrypt/acme.json",
+        acmeEmail: "ops@vicagr.com",
+        tokenCloudflare: true,
+      },
+      tokenCloudflare: "cf-secreto",
+    });
+  });
+
+  it("sin nada guardado da los valores por defecto y ningún token", async () => {
+    expect(await proxyParaServidor()).toMatchObject({
+      config: CONFIG_PROXY_POR_DEFECTO,
+      tokenCloudflare: null,
+    });
   });
 });
 

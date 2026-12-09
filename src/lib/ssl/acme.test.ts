@@ -7,17 +7,21 @@ const { mockLeerFicheroTraefik } = vi.hoisted(() => ({
 vi.mock("@/lib/docker/traefik", () => ({
   leerFicheroTraefik: mockLeerFicheroTraefik,
 }));
+const { mockDestinoDe } = vi.hoisted(() => ({ mockDestinoDe: vi.fn() }));
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: mockDestinoDe }));
 vi.mock("@/env", () => ({
   env: { ACME_JSON_PATH: "/letsencrypt/acme.json" },
 }));
 
 let leerCertificados: typeof import("./acme").leerCertificados;
 let estadoCertificados: typeof import("./acme").estadoCertificados;
+let certificadosDelServidor: typeof import("./acme").certificadosDelServidor;
 
 // The module caches acme.json: a fresh copy per test keeps them independent.
 beforeEach(async () => {
   vi.resetModules();
-  ({ leerCertificados, estadoCertificados } = await import("./acme"));
+  ({ leerCertificados, estadoCertificados, certificadosDelServidor } =
+    await import("./acme"));
 });
 
 const acmeConCerts = JSON.stringify({
@@ -177,6 +181,32 @@ describe("caché de acme.json", () => {
     }
   });
 
+  it("lee el acme.json del Traefik de cada servidor y los guarda por separado", async () => {
+    const remoto = { servidorId: "srv-1" } as never;
+    mockLeerFicheroTraefik.mockImplementation(async (_ruta, destino) =>
+      destino
+        ? JSON.stringify({
+            letsencrypt: {
+              Certificates: [{ domain: { main: "vps.ejemplo.com" } }],
+            },
+          })
+        : acmeConCerts,
+    );
+
+    expect(await leerCertificados()).toHaveProperty("app.ejemplo.com");
+    expect(await leerCertificados(remoto)).toEqual({
+      "vps.ejemplo.com": { caducaEn: null },
+    });
+    await leerCertificados(remoto);
+    await leerCertificados();
+
+    expect(mockLeerFicheroTraefik).toHaveBeenCalledTimes(2);
+    expect(mockLeerFicheroTraefik).toHaveBeenCalledWith(
+      "/letsencrypt/acme.json",
+      remoto,
+    );
+  });
+
   it("no guarda los fallos: la siguiente llamada vuelve a intentarlo", async () => {
     mockLeerFicheroTraefik
       .mockRejectedValueOnce(new Error("Tiempo de espera agotado"))
@@ -237,5 +267,39 @@ describe("estadoCertificados", () => {
     await leerCertificados();
     await estadoCertificados();
     expect(mockLeerFicheroTraefik).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("certificadosDelServidor", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("sin servidor lee los del Traefik del Panel", async () => {
+    mockLeerFicheroTraefik.mockResolvedValue(acmeConCerts);
+
+    expect(await certificadosDelServidor(null)).toHaveProperty(
+      "app.ejemplo.com",
+    );
+    expect(mockDestinoDe).not.toHaveBeenCalled();
+  });
+
+  it("con servidor lee los de su Traefik", async () => {
+    const destino = { servidorId: "srv-1" };
+    mockDestinoDe.mockResolvedValue(destino);
+    mockLeerFicheroTraefik.mockResolvedValue(acmeConCerts);
+
+    expect(await certificadosDelServidor("srv-1")).toHaveProperty(
+      "app.ejemplo.com",
+    );
+    expect(mockDestinoDe).toHaveBeenCalledWith({ servidorId: "srv-1" });
+    expect(mockLeerFicheroTraefik).toHaveBeenCalledWith(
+      "/letsencrypt/acme.json",
+      destino,
+    );
+  });
+
+  it("si el servidor no responde, no hay certificados que mostrar", async () => {
+    mockDestinoDe.mockRejectedValue(new Error("timed out"));
+
+    expect(await certificadosDelServidor("srv-1")).toEqual({});
   });
 });

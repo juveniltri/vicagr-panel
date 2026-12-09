@@ -4,10 +4,16 @@ vi.mock("@/lib/prisma", () => ({
   prisma: { proyecto: { findMany: vi.fn(), updateMany: vi.fn() } },
 }));
 vi.mock("@/lib/docker/proyectos", () => ({ listarServicios: vi.fn() }));
+vi.mock("@/lib/docker/destinoRemoto", () => ({
+  destinoDe: vi.fn(async (p: { servidorId: string | null }) => ({
+    servidorId: p.servidorId,
+  })),
+}));
 vi.mock("@/lib/backups/restaurando", () => ({ estaRestaurando: vi.fn() }));
 vi.mock("@/lib/notificaciones", () => ({ enviarNotificacion: vi.fn() }));
 vi.mock("@/lib/system/metrics", () => ({ obtenerMetricas: vi.fn() }));
 vi.mock("@/lib/health", () => ({ comprobarSalud: vi.fn() }));
+vi.mock("@/lib/servidores/estado", () => ({ comprobarServidores: vi.fn() }));
 const { env } = vi.hoisted(() => ({
   env: { LATIDO_URL: undefined as string | undefined },
 }));
@@ -15,9 +21,11 @@ vi.mock("@/env", () => ({ env }));
 
 import { estaRestaurando } from "@/lib/backups/restaurando";
 import { listarServicios } from "@/lib/docker/proyectos";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { prisma } from "@/lib/prisma";
 import { comprobarSalud } from "@/lib/health";
+import { comprobarServidores } from "@/lib/servidores/estado";
 import { obtenerMetricas } from "@/lib/system/metrics";
 import {
   comprobarDisco,
@@ -36,7 +44,7 @@ describe("iniciarVigilancia", () => {
     vi.useRealTimers();
   });
 
-  it("cada minuto comprueba Proyectos y disco, y una segunda llamada no duplica el temporizador", async () => {
+  it("cada minuto comprueba Proyectos, disco y servidores, y una segunda llamada no duplica el temporizador", async () => {
     vi.useFakeTimers();
     vi.mocked(prisma.proyecto.findMany).mockResolvedValue([]);
     vi.mocked(obtenerMetricas).mockReturnValue({
@@ -49,6 +57,7 @@ describe("iniciarVigilancia", () => {
 
     expect(prisma.proyecto.findMany).toHaveBeenCalledOnce();
     expect(obtenerMetricas).toHaveBeenCalledOnce();
+    expect(comprobarServidores).toHaveBeenCalledOnce();
   });
 });
 
@@ -60,6 +69,7 @@ const proyecto = (
   id: "p1",
   nombre: "web",
   estado,
+  servidorId: null as string | null,
   cliente: { slug: "acme" },
   deploys: ultimoDeploy ? [{ resultado: ultimoDeploy }] : [],
 });
@@ -256,6 +266,55 @@ describe("reconciliarEstados", () => {
     await expect(reconciliarEstados()).resolves.toBeUndefined();
 
     expect(prisma.proyecto.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("un Proyecto remoto se comprueba en el Docker de su servidor", async () => {
+    hay({ ...proyecto("running"), servidorId: "srv-1" });
+    docker(servicio("web", "running"));
+
+    await reconciliarEstados();
+
+    expect(listarServicios).toHaveBeenCalledWith("acme", "web", {
+      servidorId: "srv-1",
+    });
+  });
+
+  // The Servidor's own check already warns «Servidor sin conexión»; its
+  // Proyectos are not reported as fallen one by one.
+  it("si su servidor no responde, no cambia su Estado ni avisa, y sigue con los demás", async () => {
+    vi.mocked(prisma.proyecto.findMany).mockResolvedValue([
+      { ...proyecto("running"), id: "p1", servidorId: "srv-1" },
+      { ...proyecto("running"), id: "p2", nombre: "api" },
+    ] as never);
+    vi.mocked(destinoDe).mockRejectedValueOnce(new Error("timed out"));
+    docker(servicio("api", "error", "Exited (1)"));
+
+    await reconciliarEstados();
+
+    expect(listarServicios).not.toHaveBeenCalledWith(
+      "acme",
+      "web",
+      expect.anything(),
+    );
+    expect(listarServicios).toHaveBeenCalledWith("acme", "api", {
+      servidorId: null,
+    });
+    expect(prisma.proyecto.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "p1" }) }),
+    );
+  });
+
+  it("abre una sola conexión por servidor aunque tenga varios Proyectos", async () => {
+    vi.mocked(prisma.proyecto.findMany).mockResolvedValue([
+      { ...proyecto("running"), id: "p1", servidorId: "srv-1" },
+      { ...proyecto("running"), id: "p2", nombre: "api", servidorId: "srv-1" },
+    ] as never);
+    docker(servicio("web", "running"));
+
+    await reconciliarEstados();
+
+    expect(destinoDe).toHaveBeenCalledTimes(1);
+    expect(listarServicios).toHaveBeenCalledTimes(2);
   });
 
   it("un fallo de la base de datos no tumba el vigilante", async () => {

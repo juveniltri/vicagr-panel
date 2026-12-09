@@ -7,6 +7,7 @@ import { deployProyectoAction } from "@/app/(panel)/actions";
 import type { ProyectoResumen } from "@/lib/schemas/dashboard";
 import { diasHasta, shaCorto } from "@/lib/formatHace";
 import { StatusBadge } from "./StatusBadge";
+import { EtiquetaServidor } from "./EtiquetaServidor";
 import { AbrirUrlBoton } from "./AbrirUrlBoton";
 import { LogsModal } from "./LogsModal";
 import { RESULTADO_DEPLOY } from "./DeploysRecientes";
@@ -36,7 +37,14 @@ function EtiquetaTls({ ssl }: { ssl: ProyectoResumen["ssl"] }) {
   return <span className="text-[11px] text-running-text">TLS</span>;
 }
 
-export function FilaProyecto({ p }: { p: ProyectoResumen }) {
+export function FilaProyecto({
+  p,
+  conServidores = false,
+}: {
+  p: ProyectoResumen;
+  // Without any Servidor every Proyecto is local: the column would say nothing.
+  conServidores?: boolean;
+}) {
   const router = useRouter();
   const [logsAbiertos, setLogsAbiertos] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +80,11 @@ export function FilaProyecto({ p }: { p: ProyectoResumen }) {
         )}
       </td>
       <td className="px-3 py-3 text-text-secondary">{p.tipo}</td>
+      {conServidores && (
+        <td className="px-3 py-3">
+          <EtiquetaServidor servidor={p.servidor} variante="texto" />
+        </td>
+      )}
       <td className="px-3 py-3">
         {p.dominio ? (
           <span className="flex items-center gap-2">

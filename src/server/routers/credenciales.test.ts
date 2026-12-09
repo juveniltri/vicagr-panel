@@ -20,6 +20,7 @@ vi.mock("@/lib/prisma", () => ({
       delete: vi.fn(),
     },
     configuracionBackup: { findFirst: vi.fn() },
+    servidor: { findFirst: vi.fn() },
   },
 }));
 
@@ -121,6 +122,7 @@ describe("credenciales.crear", () => {
 describe("credenciales.eliminar", () => {
   it("elimina la credencial existente", async () => {
     vi.mocked(prisma.configuracionBackup.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.servidor.findFirst).mockResolvedValue(null);
     vi.mocked(prisma.credencial.findUnique).mockResolvedValue(
       credencialBase as never,
     );
@@ -150,6 +152,26 @@ describe("credenciales.eliminar", () => {
     expect(prisma.configuracionBackup.findFirst).toHaveBeenCalledWith({
       where: { sftpCredencialId: "cred1" },
       select: { id: true },
+    });
+    expect(prisma.credencial.delete).not.toHaveBeenCalled();
+  });
+
+  it("rechaza con CONFLICT la credencial que usa un servidor", async () => {
+    vi.mocked(prisma.credencial.findUnique).mockResolvedValue(
+      credencialBase as never,
+    );
+    vi.mocked(prisma.configuracionBackup.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.servidor.findFirst).mockResolvedValue({
+      nombre: "hetzner-1",
+    } as never);
+
+    await expect(caller.eliminar({ id: "cred1" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "La usa el servidor hetzner-1",
+    });
+    expect(prisma.servidor.findFirst).toHaveBeenCalledWith({
+      where: { credencialId: "cred1" },
+      select: { nombre: true },
     });
     expect(prisma.credencial.delete).not.toHaveBeenCalled();
   });

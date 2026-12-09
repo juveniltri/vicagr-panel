@@ -13,14 +13,28 @@ vi.mock("node:fs/promises", () => ({
 vi.mock("@/lib/volumenes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/volumenes")>()),
   crearCarpetaEnVolumen: vi.fn(),
+  crearCarpetaRemota: vi.fn(),
   rutaHostVolumen: vi
     .fn()
     .mockReturnValue("/repos/cliente/proyecto/volumes/galeria"),
 }));
 
+const DESTINO_REMOTO = vi.hoisted(() => ({
+  servidorId: "srv-1",
+  reposDir: "/remoto/repos",
+}));
+vi.mock("@/lib/docker/destinoRemoto", () => ({
+  destinoDe: vi.fn(async () => DESTINO_REMOTO),
+}));
+
 import { auth } from "@/lib/auth";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { prisma } from "@/lib/prisma";
-import { crearCarpetaEnVolumen, YaExiste } from "@/lib/volumenes";
+import {
+  crearCarpetaEnVolumen,
+  crearCarpetaRemota,
+  YaExiste,
+} from "@/lib/volumenes";
 import { POST } from "./route";
 
 const mockSession = {
@@ -113,5 +127,45 @@ describe("POST /api/volumes/[id]/files/mkdir", () => {
       params: Promise.resolve({ id: "v1" }),
     });
     expect(res.status).toBe(409);
+  });
+});
+
+describe("POST /api/volumes/[id]/files/mkdir en un servidor remoto", () => {
+  const remoto = {
+    ...mockVolumen,
+    proyecto: { ...mockVolumen.proyecto, servidorId: "srv-1" },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(auth).mockResolvedValue(mockSession as never);
+    vi.mocked(prisma.volumen.findUnique).mockResolvedValue(remoto as never);
+  });
+
+  it("crea la carpeta en el servidor", async () => {
+    const res = await POST(makeRequest({ path: "fotos", nombre: "2026" }), {
+      params: Promise.resolve({ id: "v1" }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(crearCarpetaRemota).toHaveBeenCalledWith(
+      DESTINO_REMOTO,
+      "/repos/cliente/proyecto/volumes/galeria",
+      "/v/fotos/2026",
+    );
+    expect(crearCarpetaEnVolumen).not.toHaveBeenCalled();
+  });
+
+  it("rechaza salir del Volumen, responde 409 si ya existe y 502 sin conexión", async () => {
+    const pedir = (body: unknown) =>
+      POST(makeRequest(body), { params: Promise.resolve({ id: "v1" }) });
+
+    expect((await pedir({ path: "", nombre: "../../x" })).status).toBe(400);
+
+    vi.mocked(crearCarpetaRemota).mockRejectedValueOnce(new YaExiste());
+    expect((await pedir({ path: "", nombre: "a" })).status).toBe(409);
+
+    vi.mocked(destinoDe).mockRejectedValueOnce(new Error("ssh: timeout"));
+    expect((await pedir({ path: "", nombre: "a" })).status).toBe(502);
   });
 });

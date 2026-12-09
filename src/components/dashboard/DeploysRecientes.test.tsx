@@ -9,6 +9,7 @@ const base: DeployReciente = {
   proyectoId: "p1",
   proyecto: "crm",
   cliente: "microcapilar",
+  servidor: { nombre: "vps-prod", sinConexion: false },
   rama: "main",
   sha: "e881352abcdef",
   resultado: "exito",
@@ -17,6 +18,16 @@ const base: DeployReciente = {
 };
 
 describe("DeploysRecientes", () => {
+  it("con servidores dados de alta dice dónde se desplegó cada uno", () => {
+    render(<DeploysRecientes deploys={[base]} conServidores />);
+    expect(screen.getByTitle("Desplegado en vps-prod")).toBeInTheDocument();
+  });
+
+  it("sin servidores no muestra la etiqueta", () => {
+    render(<DeploysRecientes deploys={[base]} />);
+    expect(screen.queryByText("vps-prod")).not.toBeInTheDocument();
+  });
+
   it("muestra cada deploy con proyecto, commit corto, origen y cuándo", () => {
     render(<DeploysRecientes deploys={[base]} />);
 

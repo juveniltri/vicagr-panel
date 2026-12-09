@@ -3,6 +3,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -13,14 +14,15 @@ import { env } from "@/env";
 import { IMAGEN_AUXILIAR } from "@/lib/backups/comandos";
 import { ejecutar, encadenar, ErrorProceso } from "@/lib/backups/procesos";
 import { logger } from "@/lib/logger";
-import { volumenSinEnlaces } from "@/lib/volumenes";
+import { estadoVolumenRemoto, volumenSinEnlaces } from "@/lib/volumenes";
 import {
   apuntarEnvFile,
   encontrarServicioPorPuerto,
   generarOverrideLogging,
   LIMITE_LOGS,
 } from "@/lib/compose";
-import { docker } from "./client";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "./destino";
 import { asegurarRedCliente } from "./networks";
 import { estadoDeContenedor } from "./proyectos";
 import { conectarTraefikARed } from "./traefik";
@@ -50,6 +52,69 @@ function substituirVarsEnCompose(
 // known_hosts every connection accepted whatever server answered.
 export function comandoSshGit(keyFilePath: string): string {
   return `ssh -i ${keyFilePath} -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${env.REPOS_DIR}/.git-known_hosts`;
+}
+
+// The key goes to a file only for the call that needs it. The deploy and the
+// sondeo use one each: either would delete the other's when it finishes.
+async function prepararGit<U extends string | null | undefined>(params: {
+  clienteSlug: string;
+  proyectoNombre: string;
+  repoUrl: U;
+  credencial?: { clavePrivada: string };
+  uso: "deploy" | "sondeo";
+}): Promise<{
+  gitEnv: NodeJS.ProcessEnv;
+  url: U;
+  limpiar: () => Promise<void>;
+}> {
+  const { clienteSlug, proyectoNombre, repoUrl, credencial, uso } = params;
+  // Never prompt for a username: without a key a private repo must fail, not wait.
+  const base = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  if (!credencial)
+    return { gitEnv: base, url: repoUrl, limpiar: async () => {} };
+
+  const panelLocal = `${env.REPOS_DIR}/${clienteSlug}/.panel`;
+  const keyFilePath = `${panelLocal}/${proyectoNombre}.${uso}_key`;
+  await mkdir(panelLocal, { recursive: true });
+  // SSH requires Unix line endings and a trailing newline — normalize before writing
+  const normalizedKey =
+    credencial.clavePrivada.replace(/\r\n/g, "\n").trimEnd() + "\n";
+  await writeFile(keyFilePath, normalizedKey, { mode: 0o600 });
+  return {
+    gitEnv: { ...base, GIT_SSH_COMMAND: comandoSshGit(keyFilePath) },
+    // SSH keys only work with SSH URLs — convert HTTPS GitHub URLs automatically
+    url: (repoUrl?.replace(
+      /^https:\/\/github\.com\/(.+?)(?:\.git)?$/,
+      "git@github.com:$1.git",
+    ) ?? repoUrl) as U,
+    limpiar: () => unlink(keyFilePath).catch(() => {}),
+  };
+}
+
+// The commit at the head of `rama`, or null when the branch does not exist.
+// Only asks: nothing is cloned or fetched.
+export async function shaDeRama(params: {
+  clienteSlug: string;
+  proyectoNombre: string;
+  repoUrl: string;
+  rama: string;
+  credencial?: { clavePrivada: string };
+}): Promise<string | null> {
+  const { gitEnv, url, limpiar } = await prepararGit({
+    ...params,
+    uso: "sondeo",
+  });
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["ls-remote", "--heads", "--", url, `refs/heads/${params.rama}`],
+      { env: gitEnv, timeout: 60_000 },
+    );
+    const sha = stdout.split("\t")[0].trim();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  } finally {
+    await limpiar();
+  }
 }
 
 export async function ensureRepo(
@@ -87,6 +152,17 @@ export async function ensureRepo(
   }
 }
 
+// Only the Proyecto's branch: with many branches or tags, fetching everything
+// is most of the git time. Not shallow: rollbacks check out older commits and a
+// remote Servidor receives the history by push.
+const traerRama = (dir: string, rama: string) => [
+  "-C",
+  dir,
+  "fetch",
+  "origin",
+  `+refs/heads/${rama}:refs/remotes/origin/${rama}`,
+];
+
 export async function prepararRepo(
   repoUrl: string,
   repoDir: string,
@@ -95,7 +171,7 @@ export async function prepararRepo(
 ): Promise<void> {
   const opts = { env: gitEnv };
   await ensureRepo(repoUrl, repoDir, gitEnv);
-  await execFileAsync("git", ["-C", repoDir, "fetch", "origin"], opts);
+  await execFileAsync("git", traerRama(repoDir, rama), opts);
   await execFileAsync(
     "git",
     ["-C", repoDir, "checkout", "-B", rama, `origin/${rama}`],
@@ -109,7 +185,8 @@ async function conectarContenedoresARedCliente(
   puerto: number,
   servicio: string | undefined,
   serviciosConRuta: string[],
-  onLog?: (line: string) => void,
+  onLog: ((line: string) => void) | undefined,
+  { docker }: Destino,
 ): Promise<void> {
   try {
     const redNombre = `cliente-${clienteSlug}-network`;
@@ -204,48 +281,57 @@ async function resolverComando(
   return campo === "build" ? "npm run build" : "npm start";
 }
 
+// Install scripts (prisma generate, node-gyp…) and workspaces need the code in
+// place before `npm ci`; a husky `prepare` does not.
+async function instalaSinCodigo(repoDir: string): Promise<boolean> {
+  let pkg: { workspaces?: unknown; scripts?: Record<string, string> };
+  try {
+    pkg = JSON.parse(await readFile(`${repoDir}/package.json`, "utf-8"));
+  } catch {
+    return true;
+  }
+  const s = pkg.scripts ?? {};
+  return !(
+    pkg.workspaces ||
+    s.preinstall ||
+    s.install ||
+    s.postinstall ||
+    (s.prepare && !/^husky(\s|$)/.test(s.prepare.trim()))
+  );
+}
+
 function generarDockerfileNodejs(
   buildCmd: string,
   startCmd: string,
   puerto: number,
-  hasBuildVars?: boolean,
+  hasBuildVars: boolean,
+  instalarAntes: boolean,
 ): string {
-  if (hasBuildVars) {
-    // Multi-stage: build vars go into builder via .env.local (auto-loaded by Next.js/dotenv).
-    // Runner copies the final state of /app after the build + rm, so .env.local is not in
-    // the deployed image. Builder intermediate layers still have it but are not deployed.
-    return [
-      "FROM node:22-alpine AS builder",
-      "WORKDIR /app",
-      // python3/make/g++: dependencias nativas (better-sqlite3, sharp, bcrypt...) sin
-      // binario prebuilt para node:22-alpine caen a node-gyp, que necesita este toolchain.
-      "RUN apk add --no-cache python3 make g++",
-      "COPY . .",
-      "RUN npm ci",
-      `RUN ${buildCmd} && rm -f .env.local`,
-      "",
-      "FROM node:22-alpine AS runner",
-      "WORKDIR /app",
-      "ENV NODE_ENV=production",
-      "COPY --from=builder --chown=node:node /app .",
-      // Not root: a bug in the app must not be root on its files and volumes.
-      "USER node",
-      `EXPOSE ${puerto}`,
-      // The exec form is JSON: quotes in the command must be escaped.
-      `CMD ["sh", "-c", ${JSON.stringify(startCmd)}]`,
-    ].join("\n");
-  }
-
+  // The npm cache survives between builds: a new dependency downloads only itself.
+  const npmCi = "RUN --mount=type=cache,target=/root/.npm npm ci";
+  // Multi-stage: build vars go into builder via .env.local (auto-loaded by Next.js/dotenv).
+  // Runner copies the final state of /app after the build + rm, so .env.local is not in
+  // the deployed image, and neither is the toolchain.
   return [
-    "FROM node:22-alpine",
+    "FROM node:22-alpine AS builder",
     "WORKDIR /app",
+    // python3/make/g++: dependencias nativas (better-sqlite3, sharp, bcrypt...) sin
+    // binario prebuilt para node:22-alpine caen a node-gyp, que necesita este toolchain.
     "RUN apk add --no-cache python3 make g++",
-    "COPY . .",
-    "RUN npm ci",
-    `RUN ${buildCmd}`,
-    "RUN chown -R node:node /app",
+    // Dependencies first: that layer is reused until package*.json changes.
+    ...(instalarAntes
+      ? ["COPY package*.json ./", npmCi, "COPY . ."]
+      : ["COPY . .", npmCi]),
+    `RUN ${buildCmd}${hasBuildVars ? " && rm -f .env.local" : ""}`,
+    "",
+    "FROM node:22-alpine AS runner",
+    "WORKDIR /app",
+    "ENV NODE_ENV=production",
+    "COPY --from=builder --chown=node:node /app .",
+    // Not root: a bug in the app must not be root on its files and volumes.
     "USER node",
     `EXPOSE ${puerto}`,
+    // The exec form is JSON: quotes in the command must be escaped.
     `CMD ["sh", "-c", ${JSON.stringify(startCmd)}]`,
   ].join("\n");
 }
@@ -327,9 +413,14 @@ export const TIEMPOS_SALUD = {
 // healthy.
 async function esperarContenedoresSanos(
   projectSlug: string,
+  destino: Destino,
+  // Nothing (re)started: there is no fresh start to watch, one look is enough.
+  observar: boolean,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const observacionMs = observar ? TIEMPOS_SALUD.observacionMs : 0;
+  const { docker } = destino;
   const inicio = Date.now();
   const nombre = (c: { Labels?: Record<string, string>; Id: string }) =>
     c.Labels?.["com.docker.compose.service"] ?? c.Id.slice(0, 12);
@@ -345,12 +436,14 @@ async function esperarContenedoresSanos(
       return estado === "error" || estado === "deploying";
     });
     if (caido) {
-      const { stdout, stderr } = await execFileAsync("docker", [
-        "logs",
-        "--tail",
-        "20",
-        caido.Id,
-      ]).catch(() => ({ stdout: "", stderr: "" }));
+      const logs = destino.proceso({
+        comando: "docker",
+        args: ["logs", "--tail", "20", caido.Id],
+      });
+      const { stdout, stderr } = await execFileAsync(
+        logs.comando,
+        logs.args,
+      ).catch(() => ({ stdout: "", stderr: "" }));
       throw new Error(
         [
           `El Servicio «${nombre(caido)}» no arrancó: ${caido.Status}`,
@@ -365,7 +458,7 @@ async function esperarContenedoresSanos(
       c.Status?.includes("(health: starting)"),
     );
     const transcurrido = Date.now() - inicio;
-    if (!arrancando && transcurrido >= TIEMPOS_SALUD.observacionMs) return;
+    if (!arrancando && transcurrido >= observacionMs) return;
     if (arrancando && transcurrido >= TIEMPOS_SALUD.maximoMs)
       throw new Error(
         `El Servicio «${nombre(arrancando)}» sigue sin estar sano tras ${Math.round(TIEMPOS_SALUD.maximoMs / 1000)} s`,
@@ -421,6 +514,9 @@ function generarDockerComposeConBuild(params: {
         "      timeout: 5s",
         "      retries: 12",
         "      start_period: 20s",
+        // Every 2 s while starting: Traefik routes to it as soon as it is
+        // listening, not a whole interval later. Docker Engine 25+.
+        "      start_interval: 2s",
       ]
     : [];
   return [
@@ -467,17 +563,23 @@ function generarDockerComposeConImage(params: {
 }
 
 function spawnDockerCompose(
+  destino: Destino,
   args: string[],
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<string> {
+  const p = destino.proceso({
+    comando: "docker",
+    args,
+    env: { DOCKER_BUILDKIT: "1" },
+  });
   return new Promise((resolve, reject) => {
     let collected = "";
     // NOTE: on abort only the docker CLI gets the signal. On Linux it forwards it
     // to the compose plugin and BuildKit drops the build; on Windows the
     // docker-compose.exe child survives and finishes the build (dev only).
-    const proc = spawn("docker", args, {
-      env: { ...process.env, DOCKER_BUILDKIT: "1" },
+    const proc = spawn(p.comando, p.args, {
+      env: { ...process.env, ...p.env },
       signal,
     });
 
@@ -512,38 +614,46 @@ function spawnDockerCompose(
 // Every build leaves the previous image untagged and adds build cache; without
 // pruning the VPS disk fills up. Rollback rebuilds from the commit, so the old
 // images are not needed; cache used in the last week is kept for fast builds.
-async function limpiarDisco(onLog?: (line: string) => void): Promise<void> {
-  onLog?.("→ Liberando espacio (imágenes sin uso y caché de build antigua)...");
+async function limpiarDisco(destino: Destino): Promise<void> {
   try {
-    await execFileAsync("docker", ["image", "prune", "-f"]);
-    await execFileAsync("docker", [
-      "builder",
-      "prune",
-      "-f",
-      "--filter",
-      "until=168h",
-    ]);
+    for (const args of [
+      ["image", "prune", "-f"],
+      ["builder", "prune", "-f", "--filter", "until=168h"],
+    ]) {
+      const p = destino.proceso({ comando: "docker", args });
+      await execFileAsync(p.comando, p.args);
+    }
   } catch (err) {
     log.warn({ err }, "No se pudo liberar espacio tras el deploy");
   }
 }
 
+const limpiezasEnCurso = new Set<string>();
+
+function limpiarDiscoEnSegundoPlano(destino: Destino): void {
+  const clave = destino.servidorId ?? "local";
+  if (limpiezasEnCurso.has(clave)) return;
+  limpiezasEnCurso.add(clave);
+  void limpiarDisco(destino).finally(() => limpiezasEnCurso.delete(clave));
+}
+
 // As root in a helper container: the files belong to the app's user, which the
 // Panel (uid 1001) can neither create nor delete.
-const enVolumen = (rutaHost: string, ...comando: string[]) => ({
-  comando: "docker",
-  args: [
-    "run",
-    "--rm",
-    "-i",
-    "--network",
-    "none",
-    "-v",
-    `${rutaHost}:/destino`,
-    IMAGEN_AUXILIAR,
-    ...comando,
-  ],
-});
+const enVolumen = (destino: Destino, rutaHost: string, ...comando: string[]) =>
+  destino.proceso({
+    comando: "docker",
+    args: [
+      "run",
+      "--rm",
+      "-i",
+      "--network",
+      "none",
+      "-v",
+      `${rutaHost}:/destino`,
+      IMAGEN_AUXILIAR,
+      ...comando,
+    ],
+  });
 
 // A Volumen is an empty host folder mounted over the container path. Without
 // this, what the image has there is hidden and what the container created at
@@ -555,24 +665,34 @@ async function sembrarVolumenesNuevos(params: {
   projectSlug: string;
   composeFile: string;
   imagen: string | null;
+  destino: Destino;
   onLog?: (line: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { projectSlug, composeFile, imagen, onLog, signal } = params;
+  const { projectSlug, composeFile, imagen, destino, onLog, signal } = params;
+  const docker = (...args: string[]) =>
+    destino.proceso({ comando: "docker", args });
   const vacios: typeof params.volumenes = [];
   for (const v of params.volumenes) {
     // The checkout can bring a link where the Volumen goes: the compose and the
     // helpers below would mount what it points at.
-    if (!(await volumenSinEnlaces(env.REPOS_DIR, v.rutaHost)))
-      throw new Error(
+    const enlace = () =>
+      new Error(
         `El volumen ${v.rutaContenedor} pasa por un enlace simbólico en el repositorio: se cancela el deploy`,
       );
+    if (destino.servidorId) {
+      const estado = await estadoVolumenRemoto(destino, v.rutaHost);
+      if (!estado) throw enlace();
+      if (estado.vacio) vacios.push(v);
+      continue;
+    }
+    if (!(await volumenSinEnlaces(env.REPOS_DIR, v.rutaHost))) throw enlace();
     await mkdir(v.rutaHost, { recursive: true });
     if ((await readdir(v.rutaHost)).length === 0) vacios.push(v);
   }
   if (!vacios.length) return;
 
-  const [previo] = await docker.listContainers({
+  const [previo] = await destino.docker.listContainers({
     all: true,
     filters: {
       label: [
@@ -586,6 +706,7 @@ async function sembrarVolumenesNuevos(params: {
   if (!origen) {
     onLog?.("→ Preparando la imagen para rellenar los volúmenes nuevos...");
     await spawnDockerCompose(
+      destino,
       [
         "compose",
         "-p",
@@ -598,11 +719,8 @@ async function sembrarVolumenesNuevos(params: {
       signal,
     );
     // Compose names the image it builds <proyecto>-<servicio>.
-    const creado = await ejecutar(
-      "docker",
-      ["create", imagen ?? `${projectSlug}-app`],
-      { signal },
-    );
+    const crear = docker("create", imagen ?? `${projectSlug}-app`);
+    const creado = await ejecutar(crear.comando, crear.args, { signal });
     origen = temporal = creado.trim();
   }
 
@@ -611,11 +729,8 @@ async function sembrarVolumenesNuevos(params: {
       onLog?.(`→ Copiando al volumen lo que había en ${rutaContenedor}...`);
       try {
         await encadenar(
-          {
-            comando: "docker",
-            args: ["cp", `${origen}:${rutaContenedor}/.`, "-"],
-          },
-          enVolumen(rutaHost, "tar", "-x", "-C", "/destino"),
+          docker("cp", `${origen}:${rutaContenedor}/.`, "-"),
+          enVolumen(destino, rutaHost, "tar", "-x", "-C", "/destino"),
           { signal },
         );
       } catch (err) {
@@ -628,6 +743,7 @@ async function sembrarVolumenesNuevos(params: {
         // Half a copy would pass for a seeded Volumen on the next deploy, which
         // would then recreate the container and lose the rest.
         const vaciar = enVolumen(
+          destino,
           rutaHost,
           "find",
           "/destino",
@@ -640,8 +756,10 @@ async function sembrarVolumenesNuevos(params: {
       }
     }
   } finally {
-    if (temporal)
-      await ejecutar("docker", ["rm", "-f", temporal], {}).catch(() => {});
+    if (temporal) {
+      const borrar = docker("rm", "-f", temporal);
+      await ejecutar(borrar.comando, borrar.args, {}).catch(() => {});
+    }
   }
 }
 
@@ -653,14 +771,18 @@ const UID_NODE = 1000;
 // handed-over Volumen is not walked on every deploy.
 async function entregarVolumenesANode(
   volumenes: Array<{ rutaHost: string }>,
+  destino: Destino,
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   for (const { rutaHost } of volumenes) {
-    const info = await stat(rutaHost).catch(() => null);
+    const info = destino.servidorId
+      ? await estadoVolumenRemoto(destino, rutaHost)
+      : await stat(rutaHost).catch(() => null);
     if (!info || info.uid === UID_NODE) continue;
     onLog?.("→ Ajustando el propietario del volumen al usuario de la app...");
     const entregar = enVolumen(
+      destino,
       rutaHost,
       "chown",
       "-R",
@@ -669,6 +791,78 @@ async function entregarVolumenesANode(
     );
     await ejecutar(entregar.comando, entregar.args, { signal });
   }
+}
+
+// The Servidor never reaches GitHub: the Panel pushes the commit from its own
+// clone over the SSH connection it already holds. To a ref outside
+// refs/heads, so no checked-out branch makes the push refuse.
+async function enviarAlServidor(
+  destino: Destino,
+  dirGit: string,
+  repoDir: string,
+  sha: string,
+  onLog: ((line: string) => void) | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!destino.git) throw new Error("El servidor no admite git por SSH");
+  const enServidor = (script: string, ...args: string[]) => {
+    const p = destino.proceso({
+      comando: "sh",
+      args: ["-c", script, "sh", ...args],
+    });
+    return ejecutar(p.comando, p.args, { env: p.env, signal });
+  };
+  onLog?.("→ Enviando el código al servidor...");
+  await enServidor(
+    'set -e; mkdir -p "$1"; [ -d "$1/.git" ] || git init -q "$1"',
+    repoDir,
+  );
+  await ejecutar(
+    "git",
+    [
+      "-C",
+      dirGit,
+      "push",
+      "--force",
+      "--quiet",
+      `${destino.git.host}:${repoDir}`,
+      `${sha}:refs/vicagr/deploy`,
+    ],
+    { env: { GIT_SSH_COMMAND: destino.git.sshCommand }, signal },
+  );
+  // -f: what the Panel writes in the folder (.env) is not tracked; a tracked
+  // file changed on the Servidor by hand is put back as the commit has it.
+  await enServidor('git -C "$1" checkout -q -f --detach "$2"', repoDir, sha);
+}
+
+const segundos = (ms: number) =>
+  `${(ms / 1000).toLocaleString("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+
+// Each "→ …..." line starts a phase. The summary says where a slow deploy
+// spends its time.
+function medirFases(log?: (line: string) => void) {
+  const inicio = Date.now();
+  const fases: Array<{ nombre: string; desde: number }> = [];
+  return {
+    onLog:
+      log &&
+      ((linea: string) => {
+        const fase = /^→ (.+?)\.\.\.$/.exec(linea);
+        if (fase) fases.push({ nombre: fase[1], desde: Date.now() });
+        log(linea);
+      }),
+    resumen() {
+      if (!log) return;
+      const ahora = Date.now();
+      const partes = fases.map(
+        (f, i) =>
+          `${f.nombre} ${segundos((fases[i + 1]?.desde ?? ahora) - f.desde)}`,
+      );
+      log(
+        `⏱ Tiempos: ${[...partes, `total ${segundos(ahora - inicio)}`].join(" · ")}`,
+      );
+    },
+  };
 }
 
 export async function deployProyecto(params: {
@@ -693,6 +887,7 @@ export async function deployProyecto(params: {
   serviciosConRuta?: string[];
   onLog?: (line: string) => void;
   signal?: AbortSignal;
+  destino?: Destino;
 }): Promise<{ output: string; sha: string }> {
   const {
     tipo,
@@ -709,41 +904,35 @@ export async function deployProyecto(params: {
     dockerfilePath,
     buildCommand,
     startCommand,
-    onLog,
     signal,
   } = params;
+  const fases = medirFases(params.onLog);
+  const { onLog } = fases;
   const volumenes = params.volumenes ?? [];
+  const destino = params.destino ?? destinoLocal;
+
+  const { ficheros } = destino;
 
   const puerto = params.puerto ?? 3000;
-  const repoDir = `${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`;
-  const panelDir = `${env.REPOS_DIR}/${clienteSlug}/.panel`;
-  const keyFilePath = `${panelDir}/${proyectoNombre}.deploy_key`;
+  // Where Docker builds, on the Destino.
+  const repoDir = `${destino.reposDir}/${clienteSlug}/${proyectoNombre}`;
+  const panelDir = `${destino.reposDir}/${clienteSlug}/.panel`;
+  // The Panel's own clone: the same folder for a local Proyecto; for a
+  // remote one, the copy it pushes from (the Servidor never reaches GitHub).
+  const dirGit = `${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`;
   const projectSlug = `${clienteSlug}-${proyectoNombre}`;
 
-  await mkdir(panelDir, { recursive: true });
-
-  if (credencial) {
-    // SSH requires Unix line endings and a trailing newline — normalize before writing
-    const normalizedKey =
-      credencial.clavePrivada.replace(/\r\n/g, "\n").trimEnd() + "\n";
-    await writeFile(keyFilePath, normalizedKey, { mode: 0o600 });
-  }
-
-  const gitEnv: NodeJS.ProcessEnv = credencial
-    ? {
-        ...process.env,
-        GIT_SSH_COMMAND: comandoSshGit(keyFilePath),
-      }
-    : { ...process.env };
-
-  // SSH keys only work with SSH URLs — convert HTTPS GitHub URLs automatically
-  const effectiveRepoUrl =
-    credencial && repoUrl
-      ? repoUrl.replace(
-          /^https:\/\/github\.com\/(.+?)(?:\.git)?$/,
-          "git@github.com:$1.git",
-        )
-      : repoUrl;
+  const {
+    gitEnv,
+    url: effectiveRepoUrl,
+    limpiar,
+  } = await prepararGit({
+    clienteSlug,
+    proyectoNombre,
+    repoUrl,
+    credencial,
+    uso: "deploy",
+  });
 
   const opts = { env: gitEnv, signal };
   let capturedSha = "";
@@ -751,26 +940,47 @@ export async function deployProyecto(params: {
   try {
     // Operaciones git — solo para tipos que usan repo
     if (tipo !== "image" && effectiveRepoUrl) {
-      await ensureRepo(effectiveRepoUrl, repoDir, gitEnv, onLog, signal);
+      await ensureRepo(effectiveRepoUrl, dirGit, gitEnv, onLog, signal);
 
       if (sha) {
         onLog?.(`→ Haciendo checkout de ${sha}...`);
-        await execFileAsync("git", ["-C", repoDir, "fetch", "origin"], opts);
-        await execFileAsync("git", ["-C", repoDir, "checkout", sha], opts);
+        await execFileAsync("git", traerRama(dirGit, rama), opts);
+        // A rollback to a commit outside the branch (another branch, or lost
+        // in a force push) still works, fetching everything.
+        const enRama = await execFileAsync(
+          "git",
+          ["-C", dirGit, "cat-file", "-e", `${sha}^{commit}`],
+          opts,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (!enRama)
+          await execFileAsync("git", ["-C", dirGit, "fetch", "origin"], opts);
+        await execFileAsync("git", ["-C", dirGit, "checkout", sha], opts);
       } else {
         onLog?.(`→ Actualizando rama ${rama}...`);
-        await execFileAsync("git", ["-C", repoDir, "fetch", "origin"], opts);
+        await execFileAsync("git", traerRama(dirGit, rama), opts);
         await execFileAsync(
           "git",
-          ["-C", repoDir, "checkout", "-B", rama, `origin/${rama}`],
+          ["-C", dirGit, "checkout", "-B", rama, `origin/${rama}`],
           opts,
         );
       }
 
       capturedSha = (
-        await execFileAsync("git", ["-C", repoDir, "rev-parse", "HEAD"], opts)
+        await execFileAsync("git", ["-C", dirGit, "rev-parse", "HEAD"], opts)
       ).stdout.trim();
       onLog?.(`→ SHA: ${capturedSha}`);
+      if (destino.servidorId)
+        await enviarAlServidor(
+          destino,
+          dirGit,
+          repoDir,
+          capturedSha,
+          onLog,
+          signal,
+        );
     }
 
     // Determinar fichero compose según tipo
@@ -786,6 +996,7 @@ export async function deployProyecto(params: {
     ];
     const esComposeDesdeRepo = tipo === "compose" && !composeContent;
     let escribioEnvLocal = false;
+    let composeUsuario: string | null = null;
 
     if (tipo === "compose") {
       if (composeContent) {
@@ -797,28 +1008,30 @@ export async function deployProyecto(params: {
           substituirVarsEnCompose(composeContent, runtimeVars),
           `${proyectoNombre}.env`,
         );
-        await writeFile(composePath, processedContent, { encoding: "utf-8" });
+        await ficheros.escribir(composePath, processedContent);
         composeFile = composePath;
+        composeUsuario = processedContent;
         // Always write .env — the compose may have `env_file: .env` directives that
         // require the file to exist even when no vars are configured yet.
         const envContent = serializarEnvFile(runtimeVars);
-        await writeFile(`${panelDir}/${proyectoNombre}.env`, envContent, {
-          encoding: "utf-8",
-          mode: 0o600,
-        });
+        await ficheros.escribir(
+          `${panelDir}/${proyectoNombre}.env`,
+          envContent,
+          { modo: 0o600 },
+        );
         // Left by versions before 3.1.0, which shared it between the Cliente's
         // Proyectos. TODO: drop this cleanup once every VPS has redeployed.
-        await unlink(`${panelDir}/.env`).catch(() => {});
+        await ficheros.borrar(`${panelDir}/.env`).catch(() => {});
       } else {
         composeFile = `${repoDir}/docker-compose.yml`;
         // Always write .env next to the compose file — docker compose auto-loads it for
         // ${VAR} substitution, and `env_file: .env` in service definitions requires it
         // to exist even when no vars are configured yet. Build-time vars are only
         // present during the build; the finally below restores runtime-only content.
-        await writeFile(
+        await ficheros.escribir(
           `${repoDir}/.env`,
           serializarEnvFile([...runtimeVars, ...buildVars]),
-          { encoding: "utf-8", mode: 0o600 },
+          { modo: 0o600 },
         );
       }
     } else if (tipo === "dockerfile") {
@@ -832,13 +1045,13 @@ export async function deployProyecto(params: {
       // instead of the context's own, so the repo's rules are carried over.
       if (volumenes.length > 0) {
         const ignorePropio = `${dfAbsoluto}.dockerignore`;
-        const actual = await readFile(ignorePropio, "utf-8").catch(() => null);
+        const actual = await ficheros.leer(ignorePropio).catch(() => null);
         if (actual === null || actual.startsWith(CABECERA_IGNORE)) {
           const ignoreRepo = await readFile(
-            `${repoDir}/.dockerignore`,
+            `${dirGit}/.dockerignore`,
             "utf-8",
           ).catch(() => "");
-          await writeFile(
+          await ficheros.escribir(
             ignorePropio,
             `${CABECERA_IGNORE}\n${ignoreRepo ? `${ignoreRepo.trimEnd()}\n\n` : ""}volumes\n`,
           );
@@ -848,7 +1061,7 @@ export async function deployProyecto(params: {
           );
         }
       }
-      await writeFile(
+      await ficheros.escribir(
         composePath,
         generarDockerComposeConBuild({
           context: repoDir,
@@ -862,8 +1075,8 @@ export async function deployProyecto(params: {
       );
       composeFile = composePath;
     } else if (tipo === "nodejs") {
-      const buildCmd = await resolverComando(repoDir, "build", buildCommand);
-      const startCmd = await resolverComando(repoDir, "start", startCommand);
+      const buildCmd = await resolverComando(dirGit, "build", buildCommand);
+      const startCmd = await resolverComando(dirGit, "start", startCommand);
       const dfGenerado = `${panelDir}/${proyectoNombre}.Dockerfile`;
       const composePath = `${panelDir}/${proyectoNombre}.docker-compose.yml`;
 
@@ -873,28 +1086,33 @@ export async function deployProyecto(params: {
         // The multi-stage Dockerfile deletes it before the runner stage copies,
         // so the deployed image stays clean.
         const envLocal = serializarEnvFile(buildVars, valorEnvApp);
-        await writeFile(`${repoDir}/.env.local`, envLocal, {
-          encoding: "utf-8",
-          mode: 0o600,
+        await ficheros.escribir(`${repoDir}/.env.local`, envLocal, {
+          modo: 0o600,
         });
         escribioEnvLocal = true;
       }
 
-      await writeFile(
+      await ficheros.escribir(
         dfGenerado,
-        generarDockerfileNodejs(buildCmd, startCmd, puerto, hasBuildVars),
+        generarDockerfileNodejs(
+          buildCmd,
+          startCmd,
+          puerto,
+          hasBuildVars,
+          await instalaSinCodigo(dirGit),
+        ),
       );
       // BuildKit uses <Dockerfile>.dockerignore instead of the context's own,
       // so the repo's rules are merged in. `COPY . .` would otherwise ship .git.
       const ignoreRepo = await readFile(
-        `${repoDir}/.dockerignore`,
+        `${dirGit}/.dockerignore`,
         "utf-8",
       ).catch(() => "");
-      await writeFile(
+      await ficheros.escribir(
         `${dfGenerado}.dockerignore`,
         `${ignoreRepo ? `${ignoreRepo.trimEnd()}\n\n` : ""}.git\nvolumes\n`,
       );
-      await writeFile(
+      await ficheros.escribir(
         composePath,
         generarDockerComposeConBuild({
           context: repoDir,
@@ -910,7 +1128,7 @@ export async function deployProyecto(params: {
     } else {
       // image
       const composePath = `${panelDir}/${proyectoNombre}.docker-compose.yml`;
-      await writeFile(
+      await ficheros.escribir(
         composePath,
         generarDockerComposeConImage({
           imagenUrl: imagenUrl!,
@@ -926,8 +1144,8 @@ export async function deployProyecto(params: {
     // dockerfile/nodejs/image generan siempre un único servicio "app"; en compose
     // (repo o composeContent) hay que averiguar cuál de los servicios del YAML es
     // el que sirve el puerto configurado.
-    const composeUsuario =
-      tipo === "compose" ? await readFile(composeFile, "utf-8") : null;
+    if (esComposeDesdeRepo)
+      composeUsuario = await readFile(`${dirGit}/docker-compose.yml`, "utf-8");
     const servicioObjetivo =
       composeUsuario !== null
         ? encontrarServicioPorPuerto(composeUsuario, puerto)
@@ -940,7 +1158,7 @@ export async function deployProyecto(params: {
     const overrideArgs: string[] = [];
     if (overrideLogging) {
       const overridePath = `${panelDir}/${proyectoNombre}.logging.yml`;
-      await writeFile(overridePath, overrideLogging, { encoding: "utf-8" });
+      await ficheros.escribir(overridePath, overrideLogging);
       overrideArgs.push("-f", overridePath);
     }
 
@@ -976,30 +1194,38 @@ export async function deployProyecto(params: {
           projectSlug,
           composeFile,
           imagen: tipo === "image" ? imagenUrl! : null,
+          destino,
           onLog,
           signal,
         });
       if (tipo === "nodejs")
-        await entregarVolumenesANode(volumenes, onLog, signal);
+        await entregarVolumenesANode(volumenes, destino, onLog, signal);
       onLog?.("→ Construyendo e iniciando contenedores...");
-      output = await spawnDockerCompose(composeArgs, onLog, signal);
+      output = await spawnDockerCompose(destino, composeArgs, onLog, signal);
     } finally {
       if (escribioEnvLocal) {
-        await unlink(`${repoDir}/.env.local`).catch(() => {});
+        await ficheros.borrar(`${repoDir}/.env.local`).catch(() => {});
       }
       if (esComposeDesdeRepo && buildVars.length > 0) {
-        await writeFile(`${repoDir}/.env`, serializarEnvFile(runtimeVars), {
-          encoding: "utf-8",
-          mode: 0o600,
-        });
+        await ficheros.escribir(
+          `${repoDir}/.env`,
+          serializarEnvFile(runtimeVars),
+          { modo: 0o600 },
+        );
       }
     }
 
-    await esperarContenedoresSanos(projectSlug, onLog, signal);
+    await esperarContenedoresSanos(
+      projectSlug,
+      destino,
+      /\bStarted\b/.test(output),
+      onLog,
+      signal,
+    );
 
     onLog?.("→ Conectando red y proxy...");
-    await asegurarRedCliente(clienteSlug);
-    await conectarTraefikARed(clienteSlug);
+    await asegurarRedCliente(clienteSlug, destino);
+    await conectarTraefikARed(clienteSlug, destino);
     await conectarContenedoresARedCliente(
       projectSlug,
       clienteSlug,
@@ -1007,16 +1233,18 @@ export async function deployProyecto(params: {
       servicioObjetivo,
       params.serviciosConRuta ?? [],
       onLog,
+      destino,
     );
 
-    await limpiarDisco(onLog);
+    // In the background: with a large build cache the prune takes long and
+    // the deploy is already done.
+    limpiarDiscoEnSegundoPlano(destino);
 
     onLog?.("✓ Deploy completado");
     return { output, sha: capturedSha };
   } finally {
-    if (credencial) {
-      await unlink(keyFilePath).catch(() => {});
-    }
+    fases.resumen();
+    await limpiar();
   }
 }
 
@@ -1027,8 +1255,9 @@ export async function borrarFicherosProyecto(
   clienteSlug: string,
   proyectoNombre: string,
   borrarDatos: boolean,
+  destino: Destino = destinoLocal,
 ): Promise<void> {
-  const clienteDir = `${env.REPOS_DIR}/${clienteSlug}`;
+  const clienteDir = `${destino.reposDir}/${clienteSlug}`;
   const repoDir = `${clienteDir}/${proyectoNombre}`;
   const generado = `${clienteDir}/.panel/${proyectoNombre}`;
   await Promise.all(
@@ -1041,11 +1270,21 @@ export async function borrarFicherosProyecto(
       `${generado}.Dockerfile`,
       `${generado}.Dockerfile.dockerignore`,
       `${generado}.deploy_key`,
-    ].map((ruta) => unlink(ruta).catch(() => {})),
+      `${generado}.sondeo_key`,
+    ].map((ruta) => destino.ficheros.borrar(ruta).catch(() => {})),
   );
+  // The clone the Panel pushes a remote Proyecto from: only code.
+  if (destino.servidorId)
+    await rm(`${env.REPOS_DIR}/${clienteSlug}/${proyectoNombre}`, {
+      recursive: true,
+      force: true,
+    }).catch((err: unknown) =>
+      log.warn({ err }, "No se pudo borrar el clon local del Proyecto"),
+    );
   if (!borrarDatos) return;
   // As root in a helper container: the data belongs to the containers' users.
   const borrar = enVolumen(
+    destino,
     clienteDir,
     "rm",
     "-rf",

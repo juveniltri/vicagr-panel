@@ -178,9 +178,11 @@ describe("copiarProyecto", () => {
     });
     expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
       "aux-b1-datos:./data/media",
+      expect.any(Function),
     );
     expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
       "aux-b1-volumen:cli-crm_uploads",
+      expect.any(Function),
     );
   });
 
@@ -251,6 +253,7 @@ describe("copiarProyecto", () => {
     });
     expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
       "aux-b1-datos:./data/media",
+      expect.any(Function),
     );
   });
 
@@ -341,6 +344,7 @@ describe("copiarProyecto", () => {
     ]);
     expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
       "aux-b1-datos:./data/media",
+      expect.any(Function),
     );
   });
 
@@ -367,6 +371,7 @@ describe("copiarProyecto", () => {
     ]);
     expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
       "aux-b1-datos:./data/media",
+      expect.any(Function),
     );
   });
 
@@ -468,5 +473,43 @@ describe("copiarProyecto", () => {
     const r = await copiarProyecto(params({ deteccion: deteccion(MARIA) }));
 
     expect(r).toEqual([{ clave: "bd:maria", ok: false, error: "raro" }]);
+  });
+});
+
+describe("copiarProyecto en un servidor", () => {
+  const enSsh = (x: Proceso): Proceso => ({
+    comando: "ssh",
+    args: ["vps", "--", x.comando, ...x.args],
+  });
+
+  it("lanza el listado, los dumps y el tar por el Destino", async () => {
+    await copiarProyecto(params({ enDestino: enSsh }));
+
+    const [comando, args] = m.ejecutar.mock.calls[0] as [string, string[]];
+    expect(comando).toBe("ssh");
+    expect(args.slice(0, 4)).toEqual(["vps", "--", "docker", "exec"]);
+    const procesos = m.snapshot.mock.calls.map(
+      ([, p]) => (p as { proceso: Proceso }).proceso,
+    );
+    expect(procesos.every((x) => x.comando === "ssh")).toBe(true);
+    expect(procesos[3].args).toEqual(
+      expect.arrayContaining([
+        "docker",
+        "run",
+        "/r/cli/crm/data/media:/datos:ro",
+      ]),
+    );
+    expect(m.eliminarAuxiliar).toHaveBeenCalledWith(
+      "aux-b1-datos:./data/media",
+      enSsh,
+    );
+  });
+
+  it("MySQL también va por el Destino", async () => {
+    await copiarProyecto(
+      params({ deteccion: deteccion(MARIA), enDestino: enSsh }),
+    );
+    const [, p] = m.snapshot.mock.calls[0] as [unknown, { proceso: Proceso }];
+    expect(p.proceso.comando).toBe("ssh");
   });
 });

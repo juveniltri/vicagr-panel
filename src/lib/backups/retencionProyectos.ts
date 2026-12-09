@@ -1,3 +1,4 @@
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import { notificarFalloBackup } from "@/lib/notificaciones";
@@ -5,6 +6,7 @@ import { hashClave } from "./comandos";
 import { cargarConfigResuelta, conRestic } from "./configuracion";
 import { detectarProyecto } from "./deteccion";
 import { motivoDeFallo, soltarOperacion, tomarOperacion } from "./operacion";
+import type { Retencion } from "./repositorio";
 import {
   listarSnapshotsProyectos,
   olvidar,
@@ -19,7 +21,7 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 const GRACIA_PURGA_MS = 30 * DIA_MS;
 
 export type PlanRetencion = {
-  olvidos: { etiquetas: string[]; politica: "7+4" | "30d" }[];
+  olvidos: { etiquetas: string[]; politica: "programadas" }[];
   purgas: string[];
 };
 
@@ -68,33 +70,48 @@ export function planRetencion(
         plan.purgas.push(...delElemento.map((s) => s.id));
         continue;
       }
-      const base = [`p:${proyectoId}`, `e:${hash}`];
       plan.olvidos.push({
-        etiquetas: [...base, "o:programado"],
-        politica: "7+4",
+        etiquetas: [`p:${proyectoId}`, `e:${hash}`, "o:programado"],
+        politica: "programadas",
       });
-      for (const origen of ["manual", "antes_de_restaurar"] as const) {
-        if (delElemento.some((s) => s.origen === origen)) {
-          plan.olvidos.push({
-            etiquetas: [...base, `o:${origen}`],
-            politica: "30d",
-          });
-        }
-      }
+      // By id, not with restic's --keep-within: that counts from the newest
+      // snapshot of the group, so a lone manual copy would never expire.
+      plan.purgas.push(
+        ...delElemento
+          .filter(
+            (s) => s.origen !== "programado" && s.fecha.getTime() < limite,
+          )
+          .map((s) => s.id),
+      );
     }
   }
   return plan;
 }
 
 // Never prunes: the daily cycle runs a single prune afterwards.
-export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
+export async function aplicarRetencionProyectos(
+  r: Restic,
+  retencion: Retencion,
+): Promise<void> {
   const snaps = await listarSnapshotsProyectos(r);
   const proyectos = await prisma.proyecto.findMany({
-    select: { id: true, nombre: true, cliente: { select: { slug: true } } },
+    select: {
+      id: true,
+      nombre: true,
+      servidorId: true,
+      cliente: { select: { slug: true } },
+    },
   });
   const detectados = new Map<string, Set<string> | null>();
   for (const p of proyectos) {
-    const d = await detectarProyecto(p.cliente.slug, p.nombre);
+    // A Servidor that cannot be reached is an unknown detection: nothing of
+    // its Proyectos is purged that night.
+    const destino = await destinoDe(p).catch(() => null);
+    if (!destino) {
+      detectados.set(p.id, null);
+      continue;
+    }
+    const d = await detectarProyecto(p.cliente.slug, p.nombre, destino);
     detectados.set(
       p.id,
       // Elements in noCopiados may still exist (symlink, unreadable): never
@@ -119,7 +136,7 @@ export async function aplicarRetencionProyectos(r: Restic): Promise<void> {
     detectados,
     ahora: new Date(),
   });
-  const pasos = plan.olvidos.map((o) => () => olvidar(r, o));
+  const pasos = plan.olvidos.map((o) => () => olvidar(r, { ...o, retencion }));
   if (plan.purgas.length > 0) {
     pasos.push(() =>
       olvidar(r, { etiquetas: [], politica: "todo", ids: plan.purgas }),

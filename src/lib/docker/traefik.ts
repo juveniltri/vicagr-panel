@@ -4,13 +4,15 @@ import { env } from "@/env";
 import { logger } from "@/lib/logger";
 import type { DepsAplicar } from "@/lib/proxy/aplicar";
 import { PUERTO_PING } from "@/lib/proxy/estatico";
-import { docker } from "./client";
+import type Docker from "dockerode";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "./destino";
 
 const log = logger.child({ module: "docker" });
 
 const nombreRed = (clienteSlug: string) => `cliente-${clienteSlug}-network`;
 
-async function encontrarContenedorTraefik() {
+async function encontrarContenedorTraefik(docker: Docker) {
   const containers = await docker.listContainers({
     all: true,
     filters: { name: [env.TRAEFIK_CONTAINER_NAME] },
@@ -20,9 +22,23 @@ async function encontrarContenedorTraefik() {
   );
 }
 
-export async function estadoTraefik(): Promise<"ok" | "error"> {
+// A remote Traefik runs the Panel's version: an upgrade (Dependabot bumps the
+// Panel's compose) reaches every Servidor the next time it is prepared.
+export async function imagenTraefikLocal(): Promise<string | null> {
   try {
-    const traefik = await encontrarContenedorTraefik();
+    return (
+      (await encontrarContenedorTraefik(destinoLocal.docker))?.Image ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function estadoTraefik({
+  docker,
+}: Destino = destinoLocal): Promise<"ok" | "error"> {
+  try {
+    const traefik = await encontrarContenedorTraefik(docker);
     return traefik?.State === "running" ? "ok" : "error";
   } catch {
     return "error";
@@ -40,9 +56,12 @@ const TIMEOUT_MS = 5_000;
 // Dashboard, Proyectos, el detalle y el health check leen acme.json por aquí
 // (vía la caché de src/lib/ssl/acme.ts) — si el exec se queda colgado (daemon
 // saturado, socket sin responder), no puede bloquear el panel entero.
-export async function leerFicheroTraefik(ruta: string): Promise<string> {
+export async function leerFicheroTraefik(
+  ruta: string,
+  { docker }: Destino = destinoLocal,
+): Promise<string> {
   return Promise.race([
-    leerFicheroTraefikSinTimeout(ruta),
+    leerFicheroTraefikSinTimeout(docker, ruta),
     new Promise<string>((_, reject) =>
       setTimeout(
         () => reject(new Error(`Tiempo de espera agotado leyendo ${ruta}`)),
@@ -52,8 +71,11 @@ export async function leerFicheroTraefik(ruta: string): Promise<string> {
   ]);
 }
 
-async function leerFicheroTraefikSinTimeout(ruta: string): Promise<string> {
-  const traefik = await encontrarContenedorTraefik();
+async function leerFicheroTraefikSinTimeout(
+  docker: Docker,
+  ruta: string,
+): Promise<string> {
+  const traefik = await encontrarContenedorTraefik(docker);
   if (!traefik) {
     throw new Error(
       `Contenedor Traefik (${env.TRAEFIK_CONTAINER_NAME}) no encontrado`,
@@ -105,10 +127,13 @@ async function leerStream(stream: NodeJS.ReadableStream): Promise<string> {
   return Buffer.concat(chunks).toString("utf-8");
 }
 
-export async function conectarTraefikARed(clienteSlug: string): Promise<void> {
+export async function conectarTraefikARed(
+  clienteSlug: string,
+  { docker }: Destino = destinoLocal,
+): Promise<void> {
   let traefik: Awaited<ReturnType<typeof encontrarContenedorTraefik>>;
   try {
-    traefik = await encontrarContenedorTraefik();
+    traefik = await encontrarContenedorTraefik(docker);
   } catch (err) {
     if (process.env.NODE_ENV === "production") throw err;
     log.warn({ err }, "conectarTraefikARed omitido en desarrollo");
@@ -126,10 +151,11 @@ export async function conectarTraefikARed(clienteSlug: string): Promise<void> {
 
 export async function desconectarTraefikDeRed(
   clienteSlug: string,
+  { docker }: Destino = destinoLocal,
 ): Promise<void> {
   let traefik: Awaited<ReturnType<typeof encontrarContenedorTraefik>>;
   try {
-    traefik = await encontrarContenedorTraefik();
+    traefik = await encontrarContenedorTraefik(docker);
   } catch (err) {
     if (process.env.NODE_ENV === "production") throw err;
     log.warn({ err }, "desconectarTraefikDeRed omitido en desarrollo");
@@ -157,10 +183,12 @@ function textoDeFrames(buffer: Buffer): string {
   return partes.join("");
 }
 
-export function depsAplicarTraefik(): DepsAplicar {
+export function depsAplicarTraefik({
+  docker,
+}: Destino = destinoLocal): DepsAplicar {
   const estatico = `${env.TRAEFIK_STATIC_DIR}/traefik.yml`;
   const contenedor = async () => {
-    const traefik = await encontrarContenedorTraefik();
+    const traefik = await encontrarContenedorTraefik(docker);
     if (!traefik)
       throw new Error(
         `Contenedor Traefik (${env.TRAEFIK_CONTAINER_NAME}) no encontrado`,

@@ -16,6 +16,7 @@ import { diasHasta, formatHace, shaCorto } from "@/lib/formatHace";
 import { createServerCaller } from "@/server/caller";
 import { AbrirUrlBoton } from "@/components/dashboard/AbrirUrlBoton";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
+import { EtiquetaServidor } from "@/components/dashboard/EtiquetaServidor";
 import { VariablesPanel } from "@/components/dashboard/VariablesPanel";
 import { HistorialDeploys } from "@/components/dashboard/HistorialDeploys";
 import { CredencialSelector } from "@/components/dashboard/CredencialSelector";
@@ -109,16 +110,24 @@ export default async function DetalleProyectoPage({
     notFound();
   }
 
-  const [variables, deploys, credenciales, volumenes, serviciosDocker, rutas] =
-    await Promise.all([
-      api.variables.listar({ proyectoId: id }),
-      api.proyectos.listarDeploys({ proyectoId: id }),
-      api.credenciales.listar(),
-      api.volumenes.listar({ proyectoId: id }),
-      // Without a Docker daemon (local dev) the page still renders
-      api.proyectos.servicios({ id }).catch(() => null),
-      api.rutas.listar({ proyectoId: id }),
-    ]);
+  const [
+    variables,
+    deploys,
+    credenciales,
+    volumenes,
+    serviciosDocker,
+    rutas,
+    servidores,
+  ] = await Promise.all([
+    api.variables.listar({ proyectoId: id }),
+    api.proyectos.listarDeploys({ proyectoId: id }),
+    api.credenciales.listar(),
+    api.volumenes.listar({ proyectoId: id }),
+    // Without a Docker daemon (local dev) the page still renders
+    api.proyectos.servicios({ id }).catch(() => null),
+    api.rutas.listar({ proyectoId: id }),
+    api.servidores.listar(),
+  ]);
   const servicios = serviciosDocker ?? [];
 
   const disponibles = PESTANAS.filter(
@@ -178,6 +187,9 @@ export default async function DetalleProyectoPage({
           {proyecto.nombre}
         </h1>
         <StatusBadge estado={proyecto.estado} />
+        {servidores.length > 0 && (
+          <EtiquetaServidor servidor={proyecto.servidor} />
+        )}
         {proyecto.dominio && (
           <span className="inline-flex items-center gap-1.5 font-body text-[12.5px] text-text-secondary">
             {proyecto.dominio}
@@ -382,6 +394,9 @@ export default async function DetalleProyectoPage({
           <div className="flex-[1_1_320px] min-w-0 flex flex-col gap-4">
             <Card titulo="Proyecto">
               <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 font-body text-xs">
+                <Dato etiqueta="Servidor">
+                  {proyecto.servidor?.nombre ?? "local"}
+                </Dato>
                 <Dato etiqueta="Tipo">{LABEL_TIPO[proyecto.tipo]}</Dato>
                 {proyecto.tipo === "image" ? (
                   <Dato etiqueta="Imagen">{proyecto.imagenUrl ?? "—"}</Dato>
@@ -580,6 +595,7 @@ export default async function DetalleProyectoPage({
             destinoConfigurado={backups.destinoConfigurado}
             estado={backups.estado}
             copias={backups.copias}
+            remoto={Boolean(proyecto.servidor)}
           />
         </Card>
       )}

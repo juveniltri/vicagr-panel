@@ -19,7 +19,13 @@ vi.mock("@/lib/docker/inspeccion", () => ({
   inspeccionarProyecto: m.inspeccionar,
   inspeccionarVolumen: m.volumen,
 }));
-vi.mock("./rutaSegura", () => ({ comprobarRuta: m.comprobar }));
+vi.mock("./rutaSegura", () => ({ comprobarRutaEn: m.comprobar }));
+const LOCAL = vi.hoisted(() => ({
+  servidorId: null,
+  nombre: "local",
+  reposDir: "/r",
+}));
+vi.mock("@/lib/docker/destino", () => ({ destinoLocal: LOCAL }));
 
 import { detectarElementos, detectarProyecto } from "./deteccion";
 import type { EstadoRuta } from "./rutaSegura";
@@ -569,8 +575,8 @@ describe("detectarProyecto", () => {
     m.inspeccionar.mockResolvedValue(crm());
     m.comprobar.mockResolvedValue("ok");
     const r = await detectarProyecto("c", "crm");
-    expect(m.inspeccionar).toHaveBeenCalledWith("c", "crm");
-    expect(m.comprobar).toHaveBeenCalledWith("/r/c/crm/data/media");
+    expect(m.inspeccionar).toHaveBeenCalledWith("c", "crm", LOCAL);
+    expect(m.comprobar).toHaveBeenCalledWith(LOCAL, "/r/c/crm/data/media");
     expect(r.elementos.map((e) => e.clave)).toEqual([
       "bd:db",
       "datos:./data/media",
@@ -582,7 +588,7 @@ describe("detectarProyecto", () => {
     m.inspeccionar.mockResolvedValue(conDatos(volumen("v", "/v")));
     m.volumen.mockResolvedValue(deProyecto());
     const r = await detectarProyecto("c", "crm");
-    expect(m.volumen).toHaveBeenCalledWith("v");
+    expect(m.volumen).toHaveBeenCalledWith("v", LOCAL);
     expect(r.elementos.map((e) => e.clave)).toEqual(["volumen:v"]);
   });
 
@@ -595,5 +601,41 @@ describe("detectarProyecto", () => {
       error: "No se pudo consultar Docker",
     });
     expect(m.warn).toHaveBeenCalled();
+  });
+
+  it("en un servidor inspecciona y comprueba allí, con su carpeta de repos", async () => {
+    const remoto = {
+      servidorId: "s1",
+      nombre: "vps-1",
+      reposDir: "/var/vicagr/repos",
+    } as unknown as Parameters<typeof detectarProyecto>[2];
+    const contenedores = crm().map((c) => ({
+      ...c,
+      montajes: c.montajes.map((mo) => ({
+        ...mo,
+        origen: mo.origen.replace(/^\/r\//, "/var/vicagr/repos/"),
+      })),
+    }));
+    m.inspeccionar.mockResolvedValue(contenedores);
+    m.comprobar.mockResolvedValue("ok");
+    const r = await detectarProyecto("c", "crm", remoto);
+    expect(m.inspeccionar).toHaveBeenCalledWith("c", "crm", remoto);
+    expect(m.comprobar).toHaveBeenCalledWith(
+      remoto,
+      "/var/vicagr/repos/c/crm/data/media",
+    );
+    expect(r.elementos.map((e) => e.clave)).toContain("datos:./data/media");
+  });
+
+  it("si el servidor no responde, el error lo nombra", async () => {
+    const remoto = {
+      servidorId: "s1",
+      nombre: "vps-1",
+      reposDir: "/var/vicagr/repos",
+    } as unknown as Parameters<typeof detectarProyecto>[2];
+    m.inspeccionar.mockRejectedValue(new Error("ssh: connect timed out"));
+    expect((await detectarProyecto("c", "crm", remoto)).error).toBe(
+      "No se pudo consultar Docker en el servidor vps-1",
+    );
   });
 });

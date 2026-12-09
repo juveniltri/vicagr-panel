@@ -1,5 +1,6 @@
 import path from "path";
-import { env } from "@/env";
+import type { Destino } from "@/lib/destino";
+import { destinoLocal } from "@/lib/docker/destino";
 import {
   inspeccionarProyecto,
   inspeccionarVolumen,
@@ -8,7 +9,7 @@ import {
   type VolumenInspeccionado,
 } from "@/lib/docker/inspeccion";
 import { logger } from "@/lib/logger";
-import { comprobarRuta, type EstadoRuta } from "./rutaSegura";
+import { comprobarRutaEn, type EstadoRuta } from "./rutaSegura";
 
 const log = logger.child({ module: "backups" });
 
@@ -269,24 +270,32 @@ export async function detectarElementos(
 export async function detectarProyecto(
   clienteSlug: string,
   proyectoNombre: string,
+  destino: Destino = destinoLocal,
 ): Promise<Deteccion> {
   try {
     const contenedores = await inspeccionarProyecto(
       clienteSlug,
       proyectoNombre,
+      destino,
     );
     return await detectarElementos(contenedores, {
-      reposDir: env.REPOS_DIR,
+      reposDir: destino.reposDir,
       clienteSlug,
       proyectoNombre,
-      inspeccionarVolumen,
-      comprobarRuta: (origen) => comprobarRuta(origen),
+      inspeccionarVolumen: (n) => inspeccionarVolumen(n, destino),
+      comprobarRuta: (origen) => comprobarRutaEn(destino, origen),
     });
   } catch (err) {
     log.warn(
-      { err, clienteSlug, proyectoNombre },
+      { err, clienteSlug, proyectoNombre, servidorId: destino.servidorId },
       "No se pudieron detectar los elementos del Proyecto",
     );
-    return { ...SIN_DETECTAR, error: "No se pudo consultar Docker" };
+    return {
+      ...SIN_DETECTAR,
+      error:
+        destino.servidorId === null
+          ? "No se pudo consultar Docker"
+          : `No se pudo consultar Docker en el servidor ${destino.nombre}`,
+    };
   }
 }

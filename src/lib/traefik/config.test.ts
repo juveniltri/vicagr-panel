@@ -66,6 +66,30 @@ vi.mock("@/lib/docker/traefik", () => ({
 }));
 
 const { mockAsegurarRed } = vi.hoisted(() => ({ mockAsegurarRed: vi.fn() }));
+
+// The Servidor's dynamic folder, also in memory, by full path.
+const { remotos, DESTINO_SRV, mockDestinoDe } = vi.hoisted(() => {
+  const remotos = new Map<string, string>();
+  const DESTINO_SRV = {
+    servidorId: "srv-1",
+    ficheros: {
+      escribir: vi.fn(async (ruta: string, contenido: string) => {
+        remotos.set(ruta, contenido);
+      }),
+      leer: vi.fn(async (ruta: string) => remotos.get(ruta) ?? null),
+      listar: vi.fn(async (carpeta: string) =>
+        [...remotos.keys()]
+          .filter((r) => r.startsWith(`${carpeta}/`))
+          .map((r) => r.slice(carpeta.length + 1)),
+      ),
+      borrar: vi.fn(async (ruta: string) => {
+        remotos.delete(ruta);
+      }),
+    },
+  };
+  return { remotos, DESTINO_SRV, mockDestinoDe: vi.fn() };
+});
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: mockDestinoDe }));
 vi.mock("@/lib/docker/networks", () => ({
   asegurarRedCliente: mockAsegurarRed,
 }));
@@ -414,6 +438,7 @@ describe("solo desde Cloudflare", () => {
 type ProyectoBD = {
   id: string;
   nombre: string;
+  servidorId?: string | null;
   rutas: ReturnType<typeof ruta>[];
 };
 
@@ -446,6 +471,96 @@ describe("sincronizarTraefikCliente", () => {
       mockConectar.mock.invocationCallOrder[0]!,
     );
     expect(fs.mkdir).toHaveBeenCalledWith(DIR, { recursive: true });
+  });
+
+  describe("Proyectos en un servidor remoto", () => {
+    const REMOTO = "/var/vicagr/traefik/dynamic";
+    const conRemoto = () =>
+      clienteEnBD("acme", [
+        { id: "p1", nombre: "web", rutas: [ruta()] },
+        {
+          id: "p2",
+          nombre: "api",
+          servidorId: "srv-1",
+          rutas: [ruta({ dominio: "api.example.com" })],
+        },
+      ]);
+
+    beforeEach(() => {
+      remotos.clear();
+      mockDestinoDe.mockImplementation(async () => DESTINO_SRV);
+    });
+
+    it("van al Traefik de su servidor, no al del Panel", async () => {
+      mockClienteFindUnique.mockResolvedValue(conRemoto());
+
+      await sincronizarTraefikCliente("c-acme");
+
+      expect([...ficheros.keys()]).toEqual(["acme_web.yml"]);
+      expect([...remotos.keys()]).toEqual([`${REMOTO}/acme_api.yml`]);
+      expect(remotos.get(`${REMOTO}/acme_api.yml`)).toContain(
+        "Host(`api.example.com`)",
+      );
+      expect(mockDestinoDe).toHaveBeenCalledWith({ servidorId: "srv-1" });
+      expect(mockAsegurarRed).toHaveBeenCalledWith("acme", DESTINO_SRV);
+      expect(mockConectar).toHaveBeenCalledWith("acme", DESTINO_SRV);
+    });
+
+    it("al quitar el último Proyecto del Cliente en ese servidor borra su fichero y saca a Traefik de la red", async () => {
+      mockClienteFindUnique.mockResolvedValue(conRemoto());
+      await sincronizarTraefikCliente("c-acme");
+      mockClienteFindUnique.mockResolvedValue(
+        clienteEnBD("acme", [{ id: "p1", nombre: "web", rutas: [ruta()] }]),
+      );
+
+      await sincronizarTraefikCliente("c-acme", { servidores: ["srv-1"] });
+
+      expect(remotos.size).toBe(0);
+      expect(mockDesconectar).toHaveBeenCalledWith("acme", DESTINO_SRV);
+    });
+
+    it("no toca los ficheros del servidor que no generó el Panel", async () => {
+      remotos.set(`${REMOTO}/_proxy.yml`, "tls: {}\n");
+      remotos.set(`${REMOTO}/acme_a-mano.yml`, "http: {}\n");
+      remotos.set(`${REMOTO}/acme_notas.txt`, "x");
+      mockClienteFindUnique.mockResolvedValue(conRemoto());
+
+      await sincronizarTraefikCliente("c-acme");
+
+      expect(remotos.get(`${REMOTO}/_proxy.yml`)).toBe("tls: {}\n");
+      expect(remotos.get(`${REMOTO}/acme_a-mano.yml`)).toBe("http: {}\n");
+    });
+
+    it("un servidor donde el Cliente no tiene nada no se toca", async () => {
+      mockClienteFindUnique.mockResolvedValue(
+        clienteEnBD("acme", [{ id: "p1", nombre: "web", rutas: [ruta()] }]),
+      );
+
+      await sincronizarTraefikCliente("c-acme", { servidores: ["srv-1"] });
+
+      expect(DESTINO_SRV.ficheros.escribir).not.toHaveBeenCalled();
+      expect(mockDesconectar).not.toHaveBeenCalledWith("acme", DESTINO_SRV);
+    });
+
+    it("un fichero que desaparece mientras se sincroniza se ignora", async () => {
+      mockClienteFindUnique.mockResolvedValue(conRemoto());
+      DESTINO_SRV.ficheros.listar.mockResolvedValueOnce(["acme_fantasma.yml"]);
+
+      await sincronizarTraefikCliente("c-acme");
+
+      expect([...remotos.keys()]).toEqual([`${REMOTO}/acme_api.yml`]);
+    });
+
+    it("si el servidor no responde, el Traefik del Panel se actualiza igual y luego avisa", async () => {
+      mockClienteFindUnique.mockResolvedValue(conRemoto());
+      mockDestinoDe.mockRejectedValueOnce(new Error("timed out"));
+
+      await expect(sincronizarTraefikCliente("c-acme")).rejects.toThrow(
+        /timed out/,
+      );
+
+      expect([...ficheros.keys()]).toEqual(["acme_web.yml"]);
+    });
   });
 
   it("un Proyecto sin rutas pierde su fichero y, si era el último del Cliente, Traefik sale de la red", async () => {
@@ -608,6 +723,34 @@ describe("regenerarConfigTraefik", () => {
   beforeEach(() => {
     ficheros.clear();
     vi.clearAllMocks();
+  });
+
+  it("al arrancar solo regenera el Traefik del Panel: los servidores no lo retrasan", async () => {
+    const acme = clienteEnBD("acme", [
+      { id: "p1", nombre: "web", rutas: [ruta()] },
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-1",
+        rutas: [ruta({ dominio: "api.example.com" })],
+      },
+    ]);
+    mockClienteFindMany.mockResolvedValue([acme]);
+    mockClienteFindUnique.mockResolvedValue(acme);
+
+    await regenerarConfigTraefik();
+
+    expect([...ficheros.keys()]).toEqual(["acme_web.yml"]);
+    expect(mockDestinoDe).not.toHaveBeenCalled();
+  });
+
+  it("un Cliente borrado mientras arranca no es un error", async () => {
+    mockClienteFindMany.mockResolvedValue([{ id: "c-x", slug: "x" }]);
+    mockClienteFindUnique.mockResolvedValue(null);
+
+    await regenerarConfigTraefik();
+
+    expect(mockError).not.toHaveBeenCalled();
   });
 
   it("regenera los ficheros de todos los Clientes y borra los generados de Clientes que ya no existen", async () => {

@@ -1,5 +1,7 @@
 "use client";
 
+import type { ServidorElegible } from "./ProyectoForm";
+
 import { useMemo, useState } from "react";
 import type {
   ClienteConProyectos,
@@ -9,6 +11,12 @@ import { ClientSection } from "./ClientSection";
 import { EstadoMarca } from "./StatusBadge";
 
 type Filtro = "todos" | EstadoServicio;
+
+// A Servidor may be called anything, "local" included: its option is prefixed.
+const TODOS = "todos";
+const claveServidor = (
+  s: ClienteConProyectos["proyectos"][number]["servidor"],
+) => (s ? `s:${s.nombre}` : "local");
 
 const FILTROS: Array<{ id: Filtro; etiqueta: string }> = [
   { id: "todos", etiqueta: "Todos" },
@@ -20,18 +28,27 @@ const FILTROS: Array<{ id: Filtro; etiqueta: string }> = [
 
 export function ProyectosExplorer({
   clientes,
+  servidores = [],
+  conServidores = false,
 }: {
   clientes: ClienteConProyectos[];
+  servidores?: ServidorElegible[];
+  conServidores?: boolean;
 }) {
   const [consulta, setConsulta] = useState("");
   const [filtro, setFiltro] = useState<Filtro>("todos");
+  const [enServidor, setEnServidor] = useState<string>(TODOS);
 
   const todos = clientes.flatMap((c) => c.proyectos);
   const cuenta = (f: Filtro) =>
     f === "todos" ? todos.length : todos.filter((p) => p.estado === f).length;
 
+  const nombresServidor = [
+    ...new Set(todos.flatMap((p) => (p.servidor ? [p.servidor.nombre] : []))),
+  ].sort();
+
   const q = consulta.trim().toLowerCase();
-  const filtrando = q !== "" || filtro !== "todos";
+  const filtrando = q !== "" || filtro !== "todos" || enServidor !== TODOS;
 
   const visibles = useMemo(
     () =>
@@ -41,6 +58,8 @@ export function ProyectosExplorer({
           proyectos: c.proyectos.filter(
             (p) =>
               (filtro === "todos" || p.estado === filtro) &&
+              (enServidor === TODOS ||
+                claveServidor(p.servidor) === enServidor) &&
               (!q ||
                 [c.nombre, p.nombre, p.dominio, p.repositorioUrl]
                   .filter(Boolean)
@@ -48,7 +67,7 @@ export function ProyectosExplorer({
           ),
         }))
         .filter((c) => !filtrando || c.proyectos.length > 0),
-    [clientes, filtro, q, filtrando],
+    [clientes, filtro, enServidor, q, filtrando],
   );
 
   return (
@@ -87,6 +106,22 @@ export function ProyectosExplorer({
             );
           })}
         </div>
+        {conServidores && (
+          <select
+            aria-label="Servidor"
+            value={enServidor}
+            onChange={(e) => setEnServidor(e.target.value)}
+            className="min-h-9 px-3 rounded-full border border-border-strong bg-surface font-body text-xs text-text-secondary"
+          >
+            <option value={TODOS}>Todos los servidores</option>
+            <option value="local">local</option>
+            {nombresServidor.map((n) => (
+              <option key={n} value={`s:${n}`}>
+                {n}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {visibles.length === 0 ? (
@@ -96,7 +131,12 @@ export function ProyectosExplorer({
       ) : (
         <div className="flex flex-col gap-5">
           {visibles.map((c) => (
-            <ClientSection key={c.id} cliente={c} />
+            <ClientSection
+              key={c.id}
+              cliente={c}
+              servidores={servidores}
+              conServidores={conServidores}
+            />
           ))}
         </div>
       )}

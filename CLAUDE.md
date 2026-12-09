@@ -294,8 +294,17 @@ commit desplegado) a las variables build-time; si el usuario define una con ese 
 Cada contenedor guarda como máximo 3 ficheros de log de 10 MB (`LIMITE_LOGS` en `src/lib/compose`):
 los composes generados lo llevan escrito y los compose del usuario reciben un segundo `-f` con
 `<proyecto>.logging.yml` para los servicios sin `logging` propio. Tras cada deploy correcto se
-borran las imágenes colgantes y la caché de build sin usar en 7 días (`limpiarDisco`); el rollback
-reconstruye desde el commit, así que no las necesita.
+borran las imágenes colgantes y la caché de build sin usar en 7 días (`limpiarDisco`, en segundo plano
+y una a la vez por Destino); el rollback reconstruye desde el commit, así que no las necesita.
+
+### Nota — velocidad del deploy
+
+El log acaba con `⏱ Tiempos:` (`medirFases`: cada línea `→ …...` abre una fase). `git fetch` trae solo la rama
+(`traerRama`); con sha, si no está en ella (`cat-file -e`), todo. Sin clon superficial: el rollback y el push a un
+Servidor necesitan la historia. Tras `up -d`, los 10 s de observación solo si Compose arrancó algo (`Started` en su
+salida). El Dockerfile de Node.js es siempre multi-stage, con caché de npm (`--mount=type=cache`) y `COPY package*.json`
+antes de `npm ci`, salvo con scripts `preinstall`/`install`/`postinstall`, `prepare` que no sea husky o `workspaces`
+(`instalaSinCodigo`). Su healthcheck lleva `start_interval: 2s`.
 
 ### Nota — webhook de GitHub
 
@@ -306,6 +315,14 @@ si el global no firma, la ruta prueba los secretos de los Proyectos del repo. Lo
 en el `omit` global de `src/lib/prisma.ts` (para leerlos: `select` u `omit: { …: false }`). La URL del repo se compara normalizada (con/sin `.git`,
 https/ssh), responde `202` y despliega en segundo plano el sha exacto del push. Al crear el webhook
 GitHub envía un `ping`: si en _Recent Deliveries_ no aparece nada, GitHub no ha llamado al panel.
+
+**Sondeo** (`src/lib/github/sondeo.ts`, desde `src/instrumentation.ts`): para un Panel tras NAT. Cada
+`ConfiguracionDeploy.sondeoMinutos` (2 por defecto, 0 = desactivado) hace `git ls-remote` de la rama de los
+Proyectos con auto-deploy (`shaDeRama`, clave en `.panel/<proyecto>.sondeo_key`, distinta de la del deploy) y lanza
+`lanzarDeploy` con origen `sondeo` si el head cambió respecto a `Proyecto.shaSondeado` y no es el sha del último deploy
+(así no repite lo que desplegó el webhook ni deshace un rollback). La primera lectura, y la siguiente a activar el
+auto-deploy o cambiar rama/repositorio (ponen `shaSondeado` a null), solo apunta el head. Un Proyecto desplegándose o
+restaurándose se salta sin apuntar nada.
 
 ### Nota — guía de usuario
 
@@ -322,7 +339,7 @@ imágenes; el texto se actualiza a mano.
 
 Configuración → Backups: destino S3 compatible, SFTP (credencial SSH del Panel) o local (`BACKUPS_LOCAL_DIR`, por defecto
 `/var/vicagr/backups`, repositorio `<dir>/restic`, aviso ámbar permanente: está en la misma VPS), copia diaria a la
-hora elegida (Europe/Madrid), 7 diarias + 4 semanales. Cada copia es un snapshot de restic con
+hora elegida (Europe/Madrid), retención 7/4/6 configurable. Cada copia es un snapshot de restic con
 `panel-db.dump` (`pg_dump -Fc`) y `traefik/` (dinámica + `acme.json`). La caché de restic y el
 `known_hosts` del destino SFTP viven en `<REPOS_DIR>/.backups/`. El kit de recuperación (repositorio
 y clave) se muestra una sola vez; sin él y sin la `ENCRYPTION_KEY` del `.env` no se recupera nada.
@@ -341,8 +358,8 @@ en otra salen como «No se copia» (solo la exterior es elemento). Cada parte es
 la clave>`, `c:<backupId>`, `o:<programado|manual|antes_de_restaurar>` (`etiquetasCopia`). Los datos se leen con un
 contenedor `vicagr-backup-*` (`busybox:1.37.0`, `tar --numeric-owner`); límites 60 min por BD y 12 h por carpeta.
 La copia diaria encadena Panel y luego cada Proyecto con `backupsHabilitados` bajo un único bloqueo (cancelable);
-sin contenedores se salta. Retención por par `(p, e)`: programadas 7 diarias + 4 semanales, manuales y previas 30 días
-(`--group-by host,paths`), un solo `prune` al final. Se purgan los de un Proyecto eliminado o un elemento
+sin contenedores se salta. Retención por par `(p, e)`: programadas según la configurada (`--group-by host,paths`),
+manuales y previas a los 30 días desde hoy, por id (`--keep-within` cuenta desde la última del grupo), un solo `prune` al final. Se purgan los de un Proyecto eliminado o un elemento
 desaparecido a los 30 días, salvo si el Proyecto tiene algún «No se copia», no hay detección válida o la BD no tiene
 Proyectos; «Borrar también sus copias ahora» al eliminar las olvida al momento. Restaurar (`restaurarProyecto.ts`):
 copia previa de lo que se sustituye, se paran los Servicios (salvo las BDs), se vacía y extrae cada carpeta y se
@@ -350,6 +367,20 @@ aplican roles (sin las sentencias del `POSTGRES_USER`, `filtrarRolesSql`) y base
 «restaurando» en `globalThis` (`restaurando.ts`) y rechaza deploys (el webhook responde `409`), Iniciar/Detener/Reiniciar
 y eliminar. Un fallo o cancelación deja los Servicios parados y avisa; un elemento copiado a medias o que ya no se monta
 se rechaza, y `.panel/` solo se restaura a mano (`docs/recuperacion.md`).
+
+**Proyectos en un Servidor:** se detectan con su `Destino` (Docker por el socket reenviado, enlaces con
+un script por SSH, `comprobarRutaEn`) y restic lanza los dumps y el `tar` como `ssh <srv> docker …`
+(`enDestino` en `copiarProyecto`); un servidor sin conexión deja la copia en error (`SinAccesoDocker`) y
+la retención no purga nada suyo esa noche. La copia del Panel añade `traefik/servidores/<id>/`
+(dinámica, `acme.json`, `servidor.txt`). Restaurarlos desde el Panel llega con el PR 6.
+
+**Retención y recogida:** las programadas guardan `retencionDiarias/Semanales/Mensuales` (7/4/6, Configuración →
+Backups; `argsRetencion` omite los 0 y exige una diaria). Con destino local, `estado.json` (`src/lib/backups/estado.ts`)
+sigue al bloqueo de `operacion.ts` (`copiaEnCurso`), se escribe con temporal + `rename` y `0640`; `conRestic` da
+lectura al grupo al repositorio (`abrirRepositorioAlGrupo`) para el usuario `copias` del grupo `vicagr-copias`
+(`BACKUPS_GID`, 1500; `production.md` § A12). El programador avisa una vez al día si a las 2 h de la hora no empezó la
+copia diaria (`comprobarCopiaNoEjecutada`, `avisoNoEjecutadaEn`). Los webhooks a `ntfy.sh` o `ntfy.<dominio>` van en
+texto con `Title` (RFC 2047), `Tags` y `Priority`.
 
 ---
 
@@ -384,7 +415,7 @@ Términos clave — usar exactamente estos nombres en ficheros, variables y mens
 - **Servicio** — cada contenedor dentro de un proyecto
 - **Red de proyecto** — red Docker bridge dedicada al proyecto
 - **Deploy** — acción de desplegar o redesplegar desde GitHub
-- **Auto-deploy** — toggle que activa deploy automático al recibir webhook
+- **Auto-deploy** — toggle que activa deploy automático al recibir webhook o al detectar el sondeo un commit nuevo
 - **Proxy** — Traefik; el reverse proxy
 - **Dominio** — nombre asociado a un servicio, enrutado por Traefik
 - **Certificado** — SSL/TLS emitido por Let's Encrypt
@@ -459,6 +490,7 @@ Ver `CONTEXT.md` para el glosario completo.
     - Seguridad: gestor de ficheros sin enlaces simbólicos (`resolverRutaSinEnlaces`; con `volumenSinEnlaces` también la carpeta del Volumen desde `REPOS_DIR`, que el deploy comprueba antes de montarla) y en streaming (máx. 2 GB), escribiendo con un contenedor auxiliar como root sin red (`moverAVolumen`, `crearCarpetaEnVolumen`, `borrarEnVolumen`) con el propietario de la carpeta; cookie de sesión `SameSite=Strict` y límite por cuenta; con Pocket ID la contraseña solo vale sin `X-Real-Ip` (túnel SSH, `passwordPermitida`); webhook con sha de 40 hex y cuerpo máx. 25 MB; `/api/health` sin sesión solo da el estado; nombres `<cliente>-<proyecto>` únicos
     - Además: eliminar un Proyecto borra sus contenedores y ficheros (datos solo con casilla), plantillas WordPress y Next.js al crear, imagen del Panel con `npm ci` y sin dependencias de dev, suite E2E con Playwright (`npm run test:e2e`)
     - Aplazados: #109 (secreto de webhook por Proyecto) y #112 (imagen del Panel desde la CI). Sin hacer: guía de usuario y capturas
+  - Versión 3.3.0 (`release/3.3.0`): servidores remotos (multiservidor PRs 0–5b, #130–#145; diseño en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`, guía en `production.md` § G), deploys más rápidos (#147) con `buildx` en la imagen (#149), retención 7/4/6 configurable y caducidad real de manuales a 30 días (#148), Traefik 3.8.1 y dependencias (#150). Pasos en `production.md` § B1d; pruebas en real en #146.
 - **En construcción:** —
-- **Bloqueado / pendiente:** ver `docs/roadmap.md` y #117
-- **Próximo hito:** desplegar la 3.1.0 en producción (#117); verificar la 2.4.0 y la 2.5.0 en las VPS; después #109, #112, CSP estricta y cobertura (ver `docs/roadmap.md`)
+- **Bloqueado / pendiente:** ver `docs/roadmap.md`, #117 y #146; 5 avisos moderate de `@sentry/nextjs` (exigen Sentry 11)
+- **Próximo hito:** publicar la 3.3.0 tras las pruebas de #146; después el PR 6 del multiservidor (restaurar en cualquier servidor, mover un Proyecto de servidor) y decidir el deploy sin corte con las líneas `⏱ Tiempos`

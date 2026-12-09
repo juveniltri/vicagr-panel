@@ -2,7 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { env } from "@/env";
-import { rutaHostVolumen } from "@/lib/volumenes";
+import { estadoVolumenRemoto, rutaHostVolumen } from "@/lib/volumenes";
+import { destinoDelProyecto } from "@/server/routers/proyectos";
 import { prisma } from "@/lib/prisma";
 import { protectedProcedure, router } from "@/server/trpc";
 
@@ -55,14 +56,31 @@ export const volumenesRouter = router({
           code: "NOT_FOUND",
           message: "Proyecto no encontrado",
         });
-
-      const hostDir = rutaHostVolumen(
-        env.REPOS_DIR,
-        proyecto.cliente.slug,
-        proyecto.nombre,
-        input.nombre,
-      );
-      await mkdir(hostDir, { recursive: true, mode: 0o755 });
+      if (proyecto.servidorId) {
+        const destino = await destinoDelProyecto(proyecto);
+        const base = rutaHostVolumen(
+          destino.reposDir,
+          proyecto.cliente.slug,
+          proyecto.nombre,
+          input.nombre,
+        );
+        if (!(await estadoVolumenRemoto(destino, base)))
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "La carpeta del volumen pasa por un enlace simbólico en el servidor",
+          });
+      } else {
+        await mkdir(
+          rutaHostVolumen(
+            env.REPOS_DIR,
+            proyecto.cliente.slug,
+            proyecto.nombre,
+            input.nombre,
+          ),
+          { recursive: true, mode: 0o755 },
+        );
+      }
 
       try {
         return await prisma.volumen.create({

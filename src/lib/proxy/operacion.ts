@@ -59,6 +59,19 @@ export async function leerConfiguracionProxy() {
   };
 }
 
+// What a remote Servidor's Traefik needs to run with the applied config.
+export async function proxyParaServidor() {
+  const { aplicada } = await leerConfiguracionProxy();
+  const token = tokenGuardado(
+    await prisma.configuracionProxy.findUnique({ where: { id: ID } }),
+  );
+  return {
+    config: aplicada,
+    opciones: opcionesAcme(token),
+    tokenCloudflare: token,
+  };
+}
+
 // Answers before Traefik restarts: the request that asked for it goes through
 // Traefik too and would be cut. `terminado` is for tests and the startup path.
 // tokenCloudflare: undefined keeps the stored one, null removes it.

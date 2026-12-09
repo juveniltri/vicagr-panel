@@ -10,6 +10,8 @@ const m = vi.hoisted(() => ({
   pgDump: vi.fn(),
   leerTraefik: vi.fn(),
   notificar: vi.fn(),
+  servidores: vi.fn(),
+  destinoDeServidor: vi.fn(),
   fs: {
     mkdtemp: vi.fn(),
     mkdir: vi.fn(),
@@ -28,7 +30,16 @@ vi.mock("@/env", () => ({
   },
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { backup: { create: m.create, update: m.update } },
+  prisma: {
+    backup: { create: m.create, update: m.update },
+    servidor: { findMany: m.servidores },
+  },
+}));
+vi.mock("@/lib/docker/ssh", () => ({
+  destinoDeServidor: m.destinoDeServidor,
+}));
+vi.mock("@/lib/servidores/preparar", () => ({
+  RUTAS_SERVIDOR: { dinamica: "/var/vicagr/traefik/dynamic" },
 }));
 vi.mock("@/lib/logger", () => ({
   logger: { child: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn() }) },
@@ -67,15 +78,117 @@ beforeEach(() => {
   soltarOperacion();
   m.create.mockResolvedValue({ id: "b1" });
   m.update.mockResolvedValue({});
-  m.cargar.mockResolvedValue({ clave: "c", destino: { tipo: "s3" } });
+  m.cargar.mockResolvedValue({
+    clave: "c",
+    destino: { tipo: "s3" },
+    retencion: { diarias: 5, semanales: 2, mensuales: 3 },
+  });
   m.fs.mkdtemp.mockResolvedValue("/tmp/vicagr-backup-x");
   m.fs.cp.mockReset().mockResolvedValue(undefined);
   m.pgDump.mockResolvedValue(undefined);
   m.comprobar.mockResolvedValue(undefined);
   m.leerTraefik.mockResolvedValue('{"letsencrypt":{}}');
+  m.servidores.mockResolvedValue([]);
   m.crearSnapshot.mockResolvedValue({
     snapshotId: "snap1",
     bytesAnadidos: 4096,
+  });
+});
+
+describe("hacerCopia: Traefik de los servidores", () => {
+  const destino = {
+    ficheros: {
+      listar: vi.fn(),
+      leer: vi.fn(),
+    },
+  };
+  const S1 = { id: "s1", nombre: "vps-1" };
+  const S2 = { id: "s2", nombre: "vps-2" };
+  const base = "/tmp/vicagr-backup-x/traefik/servidores";
+
+  beforeEach(() => {
+    destino.ficheros.listar.mockResolvedValue(["acme_web.yml", "_proxy.yml"]);
+    destino.ficheros.leer.mockImplementation(async (r: string) =>
+      r.endsWith("acme_web.yml") ? "http: {}" : null,
+    );
+    m.destinoDeServidor.mockResolvedValue(destino);
+  });
+
+  it("guarda la config dinámica y el acme.json de cada servidor", async () => {
+    m.servidores.mockResolvedValue([S1]);
+    m.leerTraefik.mockImplementation(async (_r: string, d?: unknown) =>
+      d === destino ? "acme-remoto" : "acme-local",
+    );
+    await hacerCopia(
+      "b1",
+      { clave: "c" } as never,
+      new AbortController().signal,
+    );
+
+    expect(m.servidores).toHaveBeenCalledWith({
+      include: { credencial: true },
+    });
+    expect(m.destinoDeServidor).toHaveBeenCalledWith(S1);
+    expect(destino.ficheros.listar).toHaveBeenCalledWith(
+      "/var/vicagr/traefik/dynamic",
+    );
+    expect(m.fs.writeFile).toHaveBeenCalledWith(
+      `${base}/s1/servidor.txt`,
+      "vps-1\n",
+    );
+    expect(m.fs.writeFile).toHaveBeenCalledWith(
+      `${base}/s1/dynamic/acme_web.yml`,
+      "http: {}",
+    );
+    // A file gone between listing and reading is skipped.
+    expect(m.fs.writeFile).not.toHaveBeenCalledWith(
+      `${base}/s1/dynamic/_proxy.yml`,
+      expect.anything(),
+    );
+    expect(m.fs.writeFile).toHaveBeenCalledWith(
+      `${base}/s1/acme.json`,
+      "acme-remoto",
+      { mode: 0o600 },
+    );
+    expect(m.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ resultado: "exito" }),
+      }),
+    );
+  });
+
+  it("un servidor sin conexión no impide copiar el Panel ni los demás", async () => {
+    m.servidores.mockResolvedValue([S1, S2]);
+    m.destinoDeServidor.mockImplementation(async (s: { id: string }) => {
+      if (s.id === "s1") throw new Error("ssh: timeout");
+      return destino;
+    });
+    await hacerCopia(
+      "b1",
+      { clave: "c" } as never,
+      new AbortController().signal,
+    );
+    expect(m.fs.writeFile).toHaveBeenCalledWith(
+      `${base}/s2/acme.json`,
+      '{"letsencrypt":{}}',
+      { mode: 0o600 },
+    );
+    expect(m.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ resultado: "exito" }),
+      }),
+    );
+  });
+
+  it("si no se pueden leer los servidores de la BD, la copia sigue", async () => {
+    m.servidores.mockRejectedValue(new Error("BD"));
+    await hacerCopia(
+      "b1",
+      { clave: "c" } as never,
+      new AbortController().signal,
+    );
+    expect(m.destinoDeServidor).not.toHaveBeenCalled();
+    expect(m.crearSnapshot).toHaveBeenCalled();
   });
 });
 
@@ -111,7 +224,11 @@ describe("iniciarCopia", () => {
       expect.anything(),
       "/tmp/vicagr-backup-x",
     );
-    expect(m.retencion).toHaveBeenCalled();
+    expect(m.retencion).toHaveBeenCalledWith(expect.anything(), {
+      diarias: 5,
+      semanales: 2,
+      mensuales: 3,
+    });
     // A dead destination must fail in seconds, not after restic's retries.
     expect(m.comprobar.mock.invocationCallOrder[0]!).toBeLessThan(
       m.pgDump.mock.invocationCallOrder[0]!,

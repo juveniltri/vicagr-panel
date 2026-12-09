@@ -13,7 +13,11 @@ const m = vi.hoisted(() => ({
   error: vi.fn(),
   warn: vi.fn(),
   notificar: vi.fn(),
+  destinoDe: vi.fn(),
 }));
+const LOCAL = vi.hoisted(() => ({ servidorId: null, nombre: "local" }));
+const REMOTO = vi.hoisted(() => ({ servidorId: "srv-1", nombre: "vps-1" }));
+vi.mock("@/lib/docker/destinoRemoto", () => ({ destinoDe: m.destinoDe }));
 vi.mock("@/lib/notificaciones", () => ({ notificarFalloBackup: m.notificar }));
 vi.mock("@/lib/logger", () => ({
   logger: { child: () => ({ warn: m.warn, error: m.error }) },
@@ -66,8 +70,10 @@ function snap(p: Partial<SnapshotProyecto>): SnapshotProyecto {
   };
 }
 
+const RET = { diarias: 7, semanales: 4, mensuales: 6 };
+
 describe("planRetencion", () => {
-  it("emite 7+4 por elemento y 30d por cada otro origen presente", () => {
+  it("emite la retención programada por elemento", () => {
     const plan = planRetencion(
       [
         snap({ id: "a" }),
@@ -83,17 +89,44 @@ describe("planRetencion", () => {
     expect(plan.purgas).toEqual([]);
     expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h1", "o:programado"],
-      politica: "7+4",
-    });
-    expect(plan.olvidos).toContainEqual({
-      etiquetas: ["p:p1", "e:h1", "o:manual"],
-      politica: "30d",
+      politica: "programadas",
     });
     expect(plan.olvidos).toContainEqual({
       etiquetas: ["p:p1", "e:h2", "o:programado"],
-      politica: "7+4",
+      politica: "programadas",
     });
-    expect(plan.olvidos).toHaveLength(3);
+    expect(plan.olvidos).toHaveLength(2);
+  });
+
+  // restic's --keep-within counts from the newest snapshot of the group: a lone
+  // manual copy would never expire.
+  it("caduca las manuales y previas a los 30 días contados desde hoy", () => {
+    const plan = planRetencion(
+      [
+        snap({ id: "prog", fecha: dias(90) }),
+        snap({ id: "man-vieja", fecha: dias(31), origen: "manual" }),
+        snap({ id: "man-nueva", fecha: dias(29), origen: "manual" }),
+        snap({ id: "previa", fecha: dias(60), origen: "antes_de_restaurar" }),
+      ],
+      {
+        proyectosExistentes: new Set(["p1"]),
+        detectados: new Map([["p1", new Set(["h1"])]]),
+        ahora: AHORA,
+      },
+    );
+    expect(plan.purgas.sort()).toEqual(["man-vieja", "previa"]);
+  });
+
+  it("caduca las manuales viejas aunque la detección haya fallado", () => {
+    const plan = planRetencion(
+      [snap({ id: "a", fecha: dias(40), origen: "manual" })],
+      {
+        proyectosExistentes: new Set(["p1"]),
+        detectados: new Map([["p1", null]]),
+        ahora: AHORA,
+      },
+    );
+    expect(plan.purgas).toEqual(["a"]);
   });
 
   it("purga un Proyecto inexistente cuyo último snapshot tiene más de 30 días", () => {
@@ -158,6 +191,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.olvidar.mockResolvedValue(undefined);
   m.podar.mockResolvedValue(undefined);
+  m.destinoDe.mockImplementation(async (p: { servidorId?: string | null }) =>
+    p.servidorId ? REMOTO : LOCAL,
+  );
 });
 
 describe("aplicarRetencionProyectos", () => {
@@ -176,11 +212,12 @@ describe("aplicarRetencionProyectos", () => {
         ? { valida: true, elementos: [{ clave: "datos:x" }], noCopiados: [] }
         : { valida: false, elementos: [], noCopiados: [] },
     );
-    await aplicarRetencionProyectos(r);
-    expect(m.detectar).toHaveBeenCalledWith("uno", "web");
+    await aplicarRetencionProyectos(r, RET);
+    expect(m.detectar).toHaveBeenCalledWith("uno", "web", LOCAL);
     expect(m.olvidar).toHaveBeenCalledWith(r, {
       etiquetas: ["p:p1", `e:${hashClave("datos:x")}`, "o:programado"],
-      politica: "7+4",
+      politica: "programadas",
+      retencion: RET,
     });
     expect(m.olvidar).toHaveBeenCalledWith(r, {
       etiquetas: [],
@@ -188,6 +225,81 @@ describe("aplicarRetencionProyectos", () => {
       ids: ["z"],
     });
     expect(m.podar).not.toHaveBeenCalled();
+  });
+
+  it("detecta en su servidor un Proyecto remoto y purga sus elementos desaparecidos", async () => {
+    m.listar.mockResolvedValue([
+      snap({ id: "y", proyectoId: "p2", fecha: dias(60) }),
+    ]);
+    m.findMany.mockResolvedValue([
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-1",
+        cliente: { slug: "uno" },
+      },
+    ]);
+    m.detectar.mockResolvedValue({
+      valida: true,
+      elementos: [],
+      noCopiados: [],
+    });
+
+    await aplicarRetencionProyectos(r, RET);
+
+    expect(m.detectar).toHaveBeenCalledWith("uno", "api", REMOTO);
+    expect(m.olvidar).toHaveBeenCalledWith(
+      r,
+      expect.objectContaining({ ids: ["y"] }),
+    );
+  });
+
+  it("con el servidor sin conexión no purga nada de sus Proyectos", async () => {
+    m.listar.mockResolvedValue([
+      snap({ id: "y", proyectoId: "p2", fecha: dias(60) }),
+    ]);
+    m.findMany.mockResolvedValue([
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-1",
+        cliente: { slug: "uno" },
+      },
+    ]);
+    m.destinoDe.mockRejectedValue(new Error("ssh: timeout"));
+
+    await aplicarRetencionProyectos(r, RET);
+
+    expect(m.detectar).not.toHaveBeenCalled();
+    expect(m.olvidar).not.toHaveBeenCalledWith(
+      r,
+      expect.objectContaining({ ids: ["y"] }),
+    );
+  });
+
+  it("las manuales caducadas se olvidan por id", async () => {
+    m.listar.mockResolvedValue([
+      snap({
+        id: "a",
+        hashElemento: hashClave("datos:x"),
+        origen: "manual",
+        fecha: new Date(Date.now() - 40 * 86_400_000),
+      }),
+    ]);
+    m.findMany.mockResolvedValue([
+      { id: "p1", nombre: "web", cliente: { slug: "uno" } },
+    ]);
+    m.detectar.mockResolvedValue({
+      valida: true,
+      elementos: [{ clave: "datos:x" }],
+      noCopiados: [],
+    });
+    await aplicarRetencionProyectos(r, RET);
+    expect(m.olvidar).toHaveBeenCalledWith(r, {
+      etiquetas: [],
+      politica: "todo",
+      ids: ["a"],
+    });
   });
 
   it("un forget que falla no impide los demás, y al final se informa", async () => {
@@ -211,7 +323,7 @@ describe("aplicarRetencionProyectos", () => {
       )
       .mockRejectedValueOnce("raro");
 
-    await expect(aplicarRetencionProyectos(r)).rejects.toThrow(
+    await expect(aplicarRetencionProyectos(r, RET)).rejects.toThrow(
       /incompleta \(2 de 3\):\nrestic.*\nlock\nraro/s,
     );
 
@@ -242,7 +354,7 @@ describe("aplicarRetencionProyectos", () => {
     cancelado.name = "AbortError";
     m.olvidar.mockRejectedValueOnce(cancelado);
 
-    await expect(aplicarRetencionProyectos(r)).rejects.toBe(cancelado);
+    await expect(aplicarRetencionProyectos(r, RET)).rejects.toBe(cancelado);
     expect(m.olvidar).toHaveBeenCalledOnce();
   });
 
@@ -256,14 +368,14 @@ describe("aplicarRetencionProyectos", () => {
       elementos: [],
       noCopiados: [{ origen: "/data", motivo: "enlace simbólico" }],
     });
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.olvidar).not.toHaveBeenCalledWith(
       r,
       expect.objectContaining({ politica: "todo" }),
     );
     expect(m.olvidar).toHaveBeenCalledWith(
       r,
-      expect.objectContaining({ politica: "7+4" }),
+      expect.objectContaining({ politica: "programadas" }),
     );
   });
 
@@ -272,7 +384,7 @@ describe("aplicarRetencionProyectos", () => {
       snap({ id: "a", fecha: dias(90), proyectoId: "gone" }),
     ]);
     m.findMany.mockResolvedValue([]);
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.warn).toHaveBeenCalledTimes(1);
     expect(m.olvidar).not.toHaveBeenCalledWith(
       r,
@@ -280,14 +392,14 @@ describe("aplicarRetencionProyectos", () => {
     );
     expect(m.olvidar).toHaveBeenCalledWith(
       r,
-      expect.objectContaining({ politica: "7+4" }),
+      expect.objectContaining({ politica: "programadas" }),
     );
   });
 
   it("no llama a olvidar 'todo' si no hay purgas", async () => {
     m.listar.mockResolvedValue([]);
     m.findMany.mockResolvedValue([]);
-    await aplicarRetencionProyectos(r);
+    await aplicarRetencionProyectos(r, RET);
     expect(m.olvidar).not.toHaveBeenCalled();
   });
 });

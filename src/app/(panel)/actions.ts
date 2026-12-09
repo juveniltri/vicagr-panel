@@ -94,11 +94,13 @@ export async function crearProyectoAction(
   buildCommand?: string,
   startCommand?: string,
   plantilla?: "wordpress",
+  servidorId?: string,
 ) {
   try {
     const api = await createServerCaller();
     await api.proyectos.crear({
       plantilla,
+      servidorId,
       clienteId,
       nombre,
       dominio,
@@ -302,6 +304,124 @@ export async function eliminarCredencialAction(id: string) {
   }
 }
 
+type DatosServidor = {
+  nombre: string;
+  host: string;
+  puerto: number;
+  usuario: string;
+  credencialId: string;
+};
+type HostKeyServidor = { tipo: string; clave: string };
+
+export async function escanearServidorAction(host: string, puerto: number) {
+  try {
+    const api = await createServerCaller();
+    return { claves: await api.servidores.escanear({ host, puerto }) };
+  } catch (err) {
+    return { error: parseTRPCError(err, "No se pudo leer la host key") };
+  }
+}
+
+export async function crearServidorAction(
+  datos: DatosServidor,
+  hostKey: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.crear({
+      ...datos,
+      hostKey: hostKey as Parameters<typeof api.servidores.crear>[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al crear el servidor") };
+  }
+}
+
+export async function editarServidorAction(
+  id: string,
+  datos: DatosServidor,
+  hostKey?: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.editar({
+      id,
+      ...datos,
+      hostKey: hostKey as Parameters<
+        typeof api.servidores.editar
+      >[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al editar el servidor") };
+  }
+}
+
+export async function aceptarHostKeyServidorAction(
+  id: string,
+  hostKey: HostKeyServidor,
+) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.aceptarHostKey({
+      id,
+      hostKey: hostKey as Parameters<
+        typeof api.servidores.aceptarHostKey
+      >[0]["hostKey"],
+    });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al aceptar la host key") };
+  }
+}
+
+export async function probarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.probar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      paso: "conexion" as const,
+      error: "otro",
+      mensaje: parseTRPCError(err, "Error al probar la conexión"),
+    };
+  }
+}
+
+export async function reconectarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.reconectar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      paso: "conexion" as const,
+      error: "otro",
+      mensaje: parseTRPCError(err, "Error al reconectar"),
+    };
+  }
+}
+
+export async function prepararServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    return await api.servidores.preparar({ id });
+  } catch (err) {
+    return {
+      ok: false as const,
+      mensaje: parseTRPCError(err, "Error al preparar el servidor"),
+    };
+  }
+}
+
+export async function eliminarServidorAction(id: string) {
+  try {
+    const api = await createServerCaller();
+    await api.servidores.eliminar({ id });
+  } catch (err) {
+    return { error: parseTRPCError(err, "Error al eliminar el servidor") };
+  }
+}
+
 export async function asignarCredencialAction(
   proyectoId: string,
   credencialId: string | null,
@@ -316,10 +436,11 @@ export async function asignarCredencialAction(
 
 export async function guardarConfiguracionDeploysAction(
   timeoutMinutos: number,
+  sondeoMinutos: number,
 ) {
   try {
     const api = await createServerCaller();
-    await api.configuracion.guardarDeploys({ timeoutMinutos });
+    await api.configuracion.guardarDeploys({ timeoutMinutos, sondeoMinutos });
   } catch (err) {
     return { error: parseTRPCError(err, "Error al guardar la configuración") };
   }
@@ -550,6 +671,21 @@ export async function guardarProgramacionBackupAction(
   } catch (err) {
     return {
       error: parseTRPCError(err, "No se pudo guardar la programación"),
+    };
+  }
+}
+
+export async function guardarRetencionBackupAction(retencion: {
+  diarias: number;
+  semanales: number;
+  mensuales: number;
+}) {
+  try {
+    const api = await createServerCaller();
+    await api.backups.guardarRetencion(retencion);
+  } catch (err) {
+    return {
+      error: parseTRPCError(err, "No se pudo guardar la retención"),
     };
   }
 }

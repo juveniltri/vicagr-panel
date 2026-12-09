@@ -1,6 +1,8 @@
 // src/server/routers/proyectos.ts
 import { captureException } from "@sentry/nextjs";
 import { TRPCError } from "@trpc/server";
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { z } from "zod";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import {
@@ -36,7 +38,7 @@ import { asegurarRedCliente, eliminarRedCliente } from "@/lib/docker/networks";
 import { sincronizarTraefikCliente } from "@/lib/traefik/config";
 import { protectedProcedure, router } from "@/server/trpc";
 import { comprobarRutaDisponible, dominioSchema } from "./rutas";
-import { leerCertificados } from "@/lib/ssl/acme";
+import { certificadosDelServidor } from "@/lib/ssl/acme";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { ultimasLineas } from "@/lib/deploy-stream";
 import { logger } from "@/lib/logger";
@@ -66,6 +68,21 @@ const proyectoInput = z.object({
   limiteMemoriaMb: z.number().int().min(64).max(1_048_576).optional(),
   limiteCpus: z.number().min(0.1).max(256).optional(),
 });
+
+// Opens the SSH connection to the Proyecto's Servidor (or returns the local
+// Docker): an unreachable Servidor is the user's to fix, not a Panel bug.
+export async function destinoDelProyecto(proyecto: {
+  servidorId: string | null;
+}): Promise<Destino> {
+  try {
+    return await destinoDe({ servidorId: proyecto.servidorId ?? null });
+  } catch (err) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: `No se pudo conectar con el servidor del Proyecto: ${(err as Error).message}`,
+    });
+  }
+}
 
 const idInput = z.object({ id: z.string() });
 
@@ -103,6 +120,12 @@ const dominioPrincipal = (p: { rutas?: { dominio: string }[] }) =>
   p.rutas?.[0]?.dominio ?? null;
 
 type ProyectoConCliente = Awaited<ReturnType<typeof findProyectoOrThrow>>;
+
+// Where each Proyecto runs, for the lists: null is the Panel's own machine.
+const servidorDelProyecto = { select: { nombre: true, ultimoError: true } };
+const servidorVista = (
+  s: { nombre: string; ultimoError: string | null } | null,
+) => (s ? { nombre: s.nombre, sinConexion: !!s.ultimoError } : null);
 
 // Docker only sees "<cliente>-<proyecto>". The Cliente "a-b" with the Proyecto
 // "c" and the Cliente "a" with the Proyecto "b-c" are one name there: start,
@@ -162,10 +185,11 @@ export async function lanzarDeploy(
   opts: {
     rama: string;
     sha?: string;
-    origen: "manual" | "webhook" | "rollback";
+    origen: "manual" | "webhook" | "rollback" | "sondeo";
   },
 ) {
   rechazarSiRestaurando(proyecto.id);
+  const destino = await destinoDelProyecto(proyecto);
   const [variablesDB, volumenesDB, configDeploy] = await Promise.all([
     prisma.variableEntorno.findMany({ where: { proyectoId: proyecto.id } }),
     prisma.volumen.findMany({ where: { proyectoId: proyecto.id } }),
@@ -187,7 +211,7 @@ export async function lanzarDeploy(
     : variablesDB.filter((v) => v.enBuildTime).map(descifrada);
   const volumenes = volumenesDB.map((v) => ({
     rutaHost: rutaHostVolumen(
-      env.REPOS_DIR,
+      destino.reposDir,
       proyecto.cliente.slug,
       proyecto.nombre,
       v.nombre,
@@ -243,6 +267,7 @@ export async function lanzarDeploy(
       ),
     ],
     timeoutMinutos: configDeploy?.timeoutMinutos ?? TIMEOUT_DEPLOY_POR_DEFECTO,
+    destino,
   })
     .then(async ({ resultado, output, porTimeout }) => {
       if (resultado === "cancelado") {
@@ -250,6 +275,7 @@ export async function lanzarDeploy(
         const estado = await estadoContenedores(
           proyecto.cliente.slug,
           proyecto.nombre,
+          destino,
         ).catch(() => "error" as const);
         await prisma.proyecto.update({
           where: { id: proyecto.id },
@@ -292,11 +318,15 @@ export async function lanzarDeploy(
 // Routes whose Servicio has no running container: Traefik answers 502 there.
 async function rutasSinServicio() {
   const proyectos = await prisma.proyecto.findMany({
-    where: { estado: "running", rutas: { some: { servicio: { not: null } } } },
+    where: {
+      estado: "running",
+      rutas: { some: { servicio: { not: null } } },
+    },
     orderBy: { nombre: "asc" },
     select: {
       id: true,
       nombre: true,
+      servidorId: true,
       cliente: { select: { nombre: true, slug: true } },
       rutas: {
         where: { servicio: { not: null } },
@@ -308,9 +338,9 @@ async function rutasSinServicio() {
   const porProyecto = await Promise.all(
     proyectos.map(async (p) => {
       // Without Docker there's nothing to compare against: no warning.
-      const servicios = await listarServicios(p.cliente.slug, p.nombre).catch(
-        () => null,
-      );
+      const servicios = await destinoDe(p)
+        .then((destino) => listarServicios(p.cliente.slug, p.nombre, destino))
+        .catch(() => null);
       if (!servicios) return [];
       const enMarcha = new Set(
         servicios.filter((s) => s.estado === "running").map((s) => s.servicio),
@@ -338,10 +368,18 @@ export const proyectosRouter = router({
   obtener: protectedProcedure.input(idInput).query(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     const dominio = dominioPrincipal(proyecto);
-    const cert = dominio ? (await leerCertificados())[dominio] : undefined;
+    const cert = dominio
+      ? (await certificadosDelServidor(proyecto.servidorId ?? null))[dominio]
+      : undefined;
     const conSecretoPropio = await prisma.proyecto.count({
       where: { id: proyecto.id, secretoWebhookCifrado: { not: null } },
     });
+    const servidor = proyecto.servidorId
+      ? await prisma.servidor.findUnique({
+          where: { id: proyecto.servidorId },
+          select: { id: true, nombre: true, ultimoError: true },
+        })
+      : null;
     return {
       secretoWebhookPropio: conSecretoPropio > 0,
       ssl: dominio
@@ -351,6 +389,10 @@ export const proyectosRouter = router({
       nombre: proyecto.nombre,
       clienteSlug: proyecto.cliente.slug,
       clienteNombre: proyecto.cliente.nombre,
+      servidor: servidor && {
+        id: servidor.id,
+        ...servidorVista(servidor)!,
+      },
       estado: proyecto.estado,
       dominio,
       repositorioUrl: proyecto.repositorioUrl,
@@ -378,17 +420,23 @@ export const proyectosRouter = router({
 
   servicios: protectedProcedure.input(idInput).query(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
-    return listarServicios(proyecto.cliente.slug, proyecto.nombre);
+    return listarServicios(
+      proyecto.cliente.slug,
+      proyecto.nombre,
+      await destinoDelProyecto(proyecto),
+    );
   }),
 
   iniciar: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await iniciarProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -407,11 +455,13 @@ export const proyectosRouter = router({
   detener: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await detenerProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -423,7 +473,11 @@ export const proyectosRouter = router({
     }
     // Stopping one service leaves the project running if others still are
     const estado = input.servicio
-      ? await estadoContenedores(proyecto.cliente.slug, proyecto.nombre)
+      ? await estadoContenedores(
+          proyecto.cliente.slug,
+          proyecto.nombre,
+          destino,
+        )
       : "stopped";
     return prisma.proyecto.update({
       where: { id: input.id },
@@ -434,11 +488,13 @@ export const proyectosRouter = router({
   restart: protectedProcedure.input(accionInput).mutation(async ({ input }) => {
     const proyecto = await findProyectoOrThrow(input.id);
     rechazarSiRestaurando(proyecto.id);
+    const destino = await destinoDelProyecto(proyecto);
     try {
       await restartProyecto(
         proyecto.cliente.slug,
         proyecto.nombre,
         input.servicio,
+        destino,
       );
     } catch (err) {
       if (err instanceof DockerError)
@@ -462,6 +518,8 @@ export const proyectosRouter = router({
         dominio: dominioSchema.optional(),
         // Starts the Proyecto from a ready-made compose and its variables.
         plantilla: z.enum(["wordpress"]).optional(),
+        // Absent: the Panel's own machine.
+        servidorId: z.string().optional(),
       }),
     )
     .mutation(async ({ input }) => {
@@ -474,6 +532,17 @@ export const proyectosRouter = router({
           message: "Cliente no encontrado",
         });
       await rechazarSiNombreColisiona(cliente.slug, input.nombre);
+      if (
+        input.servidorId &&
+        !(await prisma.servidor.findUnique({ where: { id: input.servidorId } }))
+      )
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Servidor no encontrado",
+        });
+      const destino = await destinoDelProyecto({
+        servidorId: input.servidorId ?? null,
+      });
       if (input.dominio)
         await comprobarRutaDisponible({
           dominio: input.dominio,
@@ -490,6 +559,7 @@ export const proyectosRouter = router({
         data: {
           nombre: input.nombre,
           clienteId: input.clienteId,
+          servidorId: input.servidorId,
           ...(input.dominio && {
             rutas: {
               create: { dominio: input.dominio, puerto: input.puerto ?? 80 },
@@ -513,7 +583,7 @@ export const proyectosRouter = router({
         include: { cliente: true },
       });
 
-      await asegurarRedCliente(creado.cliente.slug);
+      await asegurarRedCliente(creado.cliente.slug, destino);
       if (input.dominio) await sincronizarTraefikCliente(creado.clienteId);
 
       return creado;
@@ -538,9 +608,15 @@ export const proyectosRouter = router({
           proyecto.id,
         );
 
+      // Another branch or repository: the sondeo starts over from its head
+      // instead of deploying it as if it were a push.
+      const otraRama =
+        (input.repositorioUrl ?? null) !== proyecto.repositorioUrl ||
+        input.rama !== proyecto.rama;
       const actualizado = await prisma.proyecto.update({
         where: { id: input.id },
         data: {
+          ...(otraRama ? { shaSondeado: null } : {}),
           nombre: input.nombre,
           repositorioUrl: input.repositorioUrl,
           rama: input.rama,
@@ -597,22 +673,35 @@ export const proyectosRouter = router({
         });
       const { slug } = proyecto.cliente;
       const borrarDatos = input.borrarDatos ?? false;
+      const destino = await destinoDelProyecto(proyecto);
       // Before the row goes: if Docker refuses, the Proyecto is still in the
       // Panel to try again, instead of leaving containers nobody can stop.
-      await eliminarContenedoresProyecto(slug, proyecto.nombre, {
-        volumenes: borrarDatos,
-      });
+      await eliminarContenedoresProyecto(
+        slug,
+        proyecto.nombre,
+        { volumenes: borrarDatos },
+        destino,
+      );
       await prisma.proyecto.delete({ where: { id: input.id } });
-      await borrarFicherosProyecto(slug, proyecto.nombre, borrarDatos);
+      await borrarFicherosProyecto(slug, proyecto.nombre, borrarDatos, destino);
       if (proyecto.rutas.length > 0)
-        await sincronizarTraefikCliente(proyecto.clienteId);
+        await sincronizarTraefikCliente(
+          proyecto.clienteId,
+          ...(proyecto.servidorId
+            ? [{ servidores: [proyecto.servidorId] }]
+            : []),
+        );
+      // The Cliente's network lives on each machine that runs its Proyectos.
       const restantes = await prisma.proyecto.count({
-        where: { clienteId: proyecto.clienteId },
+        where: {
+          clienteId: proyecto.clienteId,
+          servidorId: proyecto.servidorId ?? null,
+        },
       });
       if (restantes === 0) {
         // Docker refuses to remove a network Traefik is still attached to.
-        await desconectarTraefikDeRed(slug);
-        await eliminarRedCliente(slug);
+        await desconectarTraefikDeRed(slug, destino);
+        await eliminarRedCliente(slug, destino);
       }
       // Last, so an unexpected error here cannot skip the cleanup above.
       if (input.borrarCopias) {
@@ -687,7 +776,11 @@ export const proyectosRouter = router({
       const proyecto = await findProyectoOrThrow(input.id);
       return prisma.proyecto.update({
         where: { id: input.id },
-        data: { autoDeployHabilitado: !proyecto.autoDeployHabilitado },
+        // Enabling it does not deploy the commits pushed while it was off.
+        data: {
+          autoDeployHabilitado: !proyecto.autoDeployHabilitado,
+          shaSondeado: null,
+        },
       });
     }),
 
@@ -813,7 +906,11 @@ export const proyectosRouter = router({
           origen: true,
           iniciadoEn: true,
           proyecto: {
-            select: { nombre: true, cliente: { select: { nombre: true } } },
+            select: {
+              nombre: true,
+              cliente: { select: { nombre: true } },
+              servidor: servidorDelProyecto,
+            },
           },
         },
       }),
@@ -825,6 +922,7 @@ export const proyectosRouter = router({
           nombre: true,
           estado: true,
           cliente: { select: { nombre: true } },
+          servidor: servidorDelProyecto,
           deploys: {
             orderBy: { iniciadoEn: "desc" },
             take: 1,
@@ -847,6 +945,7 @@ export const proyectosRouter = router({
         proyectoId: d.proyectoId,
         proyecto: d.proyecto.nombre,
         cliente: d.proyecto.cliente.nombre,
+        servidor: servidorVista(d.proyecto.servidor),
         rama: d.rama,
         sha: d.sha,
         resultado: d.resultado,
@@ -880,6 +979,7 @@ export const proyectosRouter = router({
             id: p.id,
             nombre: p.nombre,
             cliente: p.cliente.nombre,
+            servidor: servidorVista(p.servidor),
             estado: p.estado,
             deployId: ultimo?.id ?? null,
             sha: ultimo?.sha ?? null,
@@ -898,13 +998,14 @@ export const proyectosRouter = router({
   }),
 
   listar: protectedProcedure.query(async () => {
-    const [clientes, certificados] = await Promise.all([
+    const [clientes, certificadosLocales] = await Promise.all([
       prisma.cliente.findMany({
         include: {
           proyectos: {
             orderBy: { nombre: "asc" },
             include: {
               rutas: { ...rutaPrincipal, select: { dominio: true } },
+              servidor: servidorDelProyecto,
               deploys: {
                 orderBy: { iniciadoEn: "desc" },
                 take: 1,
@@ -920,7 +1021,27 @@ export const proyectosRouter = router({
         },
         orderBy: { nombre: "asc" },
       }),
-      leerCertificados(),
+      certificadosDelServidor(null),
+    ]);
+    // One read per Servidor, in parallel: one that does not answer only
+    // leaves its own domains without a certificate.
+    const remotos = [
+      ...new Set(
+        clientes.flatMap((c) =>
+          c.proyectos.flatMap((p) => (p.servidorId ? [p.servidorId] : [])),
+        ),
+      ),
+    ];
+    const certificadosPorServidor = new Map<
+      string | null,
+      Awaited<ReturnType<typeof certificadosDelServidor>>
+    >([
+      [null, certificadosLocales],
+      ...(await Promise.all(
+        remotos.map(
+          async (id) => [id, await certificadosDelServidor(id)] as const,
+        ),
+      )),
     ]);
 
     const result = await Promise.all(
@@ -931,7 +1052,9 @@ export const proyectosRouter = router({
         proyectos: await Promise.all(
           cliente.proyectos.map(async (p) => {
             const dominio = dominioPrincipal(p);
-            const cert = dominio ? certificados[dominio] : undefined;
+            const cert = dominio
+              ? certificadosPorServidor.get(p.servidorId ?? null)?.[dominio]
+              : undefined;
             const ssl = dominio
               ? { activo: !!cert, caducaEn: cert?.caducaEn ?? null }
               : null;
@@ -941,6 +1064,7 @@ export const proyectosRouter = router({
               nombre: p.nombre,
               clienteSlug: cliente.slug,
               estado: p.estado,
+              servidor: servidorVista(p.servidor),
               dominio,
               repositorioUrl: p.repositorioUrl,
               rama: p.rama,

@@ -2,8 +2,8 @@
 
 Guía única para el Panel en una VPS: **instalarlo desde cero** (§ A), **actualizarlo** a una
 versión nueva (§ B, con los pasos concretos de cada versión), **configurar Cloudflare** (§ C), el
-**acceso de emergencia** (§ D), **problemas frecuentes** (§ E) e **instalar Pocket ID y entrar con
-él** (§ F). Para reconstruir el Panel desde
+**acceso de emergencia** (§ D), **problemas frecuentes** (§ E), **instalar Pocket ID y entrar con
+él** (§ F) y **desplegar en otros VPS** (§ G). Para reconstruir el Panel desde
 una copia de seguridad en otra VPS: `docs/recuperacion.md`.
 
 Los comandos se ejecutan en la VPS como `root` salvo que se diga otra cosa. El repositorio vive
@@ -198,6 +198,12 @@ En cada repositorio: **Settings → Webhooks → Add webhook**.
 
 Configuración → Webhook de GitHub del Panel muestra estos datos para copiarlos.
 
+Si GitHub no puede llegar al Panel (por ejemplo, un Panel en casa detrás de NAT), no hace falta el
+webhook: el Panel consulta cada 2 minutos la rama de los Proyectos con Auto-deploy con
+`git ls-remote` (saliente, con la credencial SSH del Proyecto) y despliega los commits nuevos con
+origen «sondeo». El intervalo está en Configuración → Deploys; 0 lo desactiva. Con los dos, cada
+commit se despliega una vez.
+
 ### A12. Backups
 
 En **Configuración → Backups**:
@@ -214,7 +220,45 @@ En **Configuración → Backups**:
 2. Guarda el **kit de recuperación** que aparece **y** la `ENCRYPTION_KEY` fuera de la VPS.
    Confirma en el Panel que los has guardado.
 3. Activa la copia diaria y elige la hora (Europe/Madrid). Al día siguiente, comprueba en el
-   Historial que salió bien.
+   Historial que salió bien. Si a las 2 h de esa hora la copia del día no ha empezado (por
+   ejemplo, kit sin confirmar tras cambiar de destino), llega un aviso por los canales de
+   notificación.
+4. Retención: por defecto se conservan 7 diarias, 4 semanales y 6 mensuales de las copias
+   programadas (la última de cada día, semana y mes). Cámbialo en **Programación**; un 0 en
+   semanales o mensuales las desactiva. Las manuales y las previas a restaurar duran 30 días.
+
+#### Recoger las copias desde otra máquina (NAS)
+
+Con destino local, otra máquina (un NAS en casa) puede llevarse una copia del repositorio con
+`rsync`, solo con permiso de lectura y sin `777`. En la VPS, una vez:
+
+```bash
+groupadd -g 1500 vicagr-copias                  # otro gid: ponlo en BACKUPS_GID del .env
+chown 1001:vicagr-copias /var/vicagr/backups
+chmod 2750 /var/vicagr/backups                  # setgid: lo nuevo hereda el grupo
+chgrp -R vicagr-copias /var/vicagr/backups      # lo que ya hubiera
+useradd -m -s /bin/sh -G vicagr-copias copias   # sin contraseña: solo entra con su clave
+apt-get install -y rsync                        # trae rrsync
+docker compose up -d                            # el Panel entra en el grupo (group_add)
+```
+
+En `~copias/.ssh/authorized_keys`, la clave pública del NAS limitada a leer esa carpeta:
+
+```text
+restrict,command="rrsync -ro /var/vicagr/backups" ssh-ed25519 AAAA… nas
+```
+
+El Panel da lectura al grupo al repositorio en la siguiente copia (`restic` hace lo mismo con lo
+que escribe después: ficheros `0440`, carpetas `0750`). Desde el NAS:
+
+```bash
+rsync -a copias@<vps>:/ /volume1/copias/vicagr/
+```
+
+Antes, trae y lee `estado.json` (`rsync copias@<vps>:/estado.json /tmp/`): si `copiaEnCurso` es `true`,
+espera, porque una poda a medias deja el repositorio incompleto. Trae también, por Proyecto y
+del Panel, la última copia correcta, el último intento y su resultado. Tras cada recogida, en el
+NAS: `restic -r /volume1/copias/vicagr/restic check` con la clave del kit.
 
 ### A13. Proxy
 
@@ -280,6 +324,27 @@ Las versiones anteriores a la 3.2.0 no tienen imagen publicada: para volver a un
 
 Los Proyectos redesplegados con la versión nueva siguen funcionando; vuelve a desplegarlos si
 algo de su configuración depende de la versión anterior.
+
+### B1d. A la 3.3.0 (servidores remotos, copias y deploys más rápidos)
+
+No hay variables nuevas obligatorias. Sigue § B1 con `PANEL_VERSION=3.3.0`; además:
+
+- Hay migraciones (se aplican solas al arrancar).
+- `docker compose up -d` pasa Traefik a la v3.8.1 y lo reinicia: los dominios de la VPS dejan de
+  responder unos segundos. Hazlo en un momento tranquilo y comprueba después que los certificados
+  siguen en verde en el Dashboard.
+- Retención: las copias programadas pasan a conservar también 6 mensuales (el repositorio crece
+  algo; ajústalo en Configuración → Backups) y, en la primera copia nocturna, se borran las
+  manuales y previas a restaurar de más de 30 días. Si alguna debe conservarse, sácala antes del
+  repositorio con `restic dump` (`docs/recuperacion.md`).
+- Los Proyectos se construyen con BuildKit (la imagen trae `buildx`). El primer deploy de cada
+  Proyecto Node.js tarda lo de siempre; los siguientes reutilizan `npm ci` si no cambia
+  `package.json`. El log acaba con la línea `⏱ Tiempos`.
+- Opcional: recoger las copias locales desde otra máquina, § A12 «Recoger las copias desde otra
+  máquina». `BACKUPS_GID` solo hace falta si el grupo `vicagr-copias` no tiene el gid 1500; si ese
+  grupo no existe, el `group_add` no hace nada.
+- Opcional: servidores remotos, § G. Los servidores ya preparados con un Panel de desarrollo
+  siguen con su versión de Traefik hasta que se pulse otra vez **Preparar servidor**.
 
 ### B1c. A la 3.2.0 (imagen publicada, CSP estricta y secreto de webhook por Proyecto)
 
@@ -781,8 +846,11 @@ DATABASE_URL=postgresql://vicagr:<DB_PASSWORD>@db:5432/vicagr
 passkey para entrar en los Paneles de las VPS de desarrollo y de producción. Los usuarios de los
 CRMs siguen en cada CRM.
 
-- **Dónde:** una sola instalación, en la **VPS de producción**. El Panel de desarrollo entra contra
-  esa misma instalación. Nunca al revés: se puede romper la VPS de desarrollo sin perder el acceso.
+- **Dónde:** una sola instalación, como Proyecto de uno de los Paneles, en la máquina más estable
+  de las que la usan: romper un entorno de pruebas no debe dejarte sin acceso a los demás. Todos los
+  Paneles y aplicaciones conectados tienen que llegar a su dominio por HTTPS **desde su servidor**,
+  no solo desde el navegador. En una máquina sin IP pública (un homelab tras NAT), solo pueden
+  usarlo los Paneles y Proyectos de esa misma red, y el certificado se pide por DNS (§ F1).
 - **Qué necesita cada parte:** instalarlo (§ F1–F5) funciona con cualquier versión del Panel desde
   la 2.3.0. Conectar el Panel (§ F6–F8) necesita la 2.5.0.
 - **Respaldo:** el usuario y la contraseña de cada Panel siguen funcionando siempre. No los borres
@@ -795,6 +863,13 @@ CRMs siguen en cada CRM.
    si lo cambias más adelante, hay que volver a registrarlas.** Déjalo en gris **antes** de crear la
    ruta de § F2: las passkeys exigen HTTPS con un certificado válido, y detrás del proxy Traefik no
    lo obtiene.
+
+   **Si la máquina no es accesible desde Internet** (un homelab tras NAT, o un dominio que resuelve a
+   una IP privada), Let's Encrypt no puede validarlo por HTTP ni TLS-ALPN: el log de Traefik dice
+   `no valid A records found` y sirve su certificado por defecto. Pídelo por DNS: token de Cloudflare
+   en Configuración → Proxy (§ C1–C2) y, en la ruta de § F2, marca **Detrás del proxy de Cloudflare**
+   y **desmarca Solo desde Cloudflare** (el tráfico no pasa por Cloudflare: con ella, todo daría 403).
+
 2. Genera los dos secretos y **guárdalos en vuestro gestor de contraseñas**:
 
    ```bash
@@ -962,6 +1037,10 @@ cambia la versión de la imagen en el editor de compose y haz **Deploy**.
   Si falla solo desde el contenedor de la VPS de producción, revisa que la VPS pueda llegar a su
   propia IP pública (el Panel entra por el dominio y vuelve a pasar por Traefik).
 
+- **La prueba de arriba falla con `self-signed certificate` (`DEPTH_ZERO_SELF_SIGNED_CERT`):** Traefik
+  no tiene certificado para el dominio de Pocket ID y sirve el suyo por defecto (`TRAEFIK DEFAULT
+CERT`). Busca el motivo con `docker logs traefik 2>&1 | grep -iE 'acme|<dominio>'`; si dice
+  `no valid A records found`, la máquina no es accesible desde Internet: ver § F1.
 - **Pocket ID dice que la URL de retorno no es válida:** revisa **Callback URLs**: debe ser exactamente
   `https://<dominio del Panel>/api/auth/callback/pocket-id`.
 - **Pocket ID te rechaza al volver a un Panel concreto:** esa persona no está en el grupo de esa
@@ -972,3 +1051,220 @@ cambia la versión de la imagen en el editor de compose y haz **Deploy**.
   Si el servidor está bien, prueba otro navegador o regístrala desde el móvil, abriendo allí Pocket ID:
   el aviso «Passkey no encontrada» solo indica que aún no tienes ninguna.
 - **Te has quedado sin sesión antes de registrar la primera passkey:** usa el comando de § F8.
+
+### F11. Mover Pocket ID a otra máquina o dominio
+
+Se conserva todo (usuarios, grupos, aplicaciones OIDC con sus secretos y los identificadores, así que
+los vínculos de **Usuarios → Pocket ID** de los Paneles siguen valiendo) si el destino usa **la misma
+`POCKET_ID_ENCRYPTION_KEY`** y la misma versión de la imagen. Con otro dominio, las passkeys no
+sirven: cada persona registra una nueva (paso 5).
+
+1. **Sacar los datos** en la máquina de origen, sin pararlo (`pg_dump` da una foto coherente):
+
+   ```bash
+   docker ps --format '{{.Names}}' | grep pocket-id     # <app> y <app>-db
+   docker exec <app>-db pg_dump -U pocketid -Fc pocketid > pocketid.dump
+   docker run --rm --volumes-from <app> -v "$PWD":/salida busybox:1.37.0      tar --numeric-owner -cf /salida/datos.tar -C /app/data .
+   sha256sum pocketid.dump datos.tar
+   ```
+
+   Llévalos al destino (`scp`, entre comillas la ruta remota si usas `*` en zsh) y comprueba la
+   huella. Contienen los secretos de las aplicaciones OIDC: bórralos de todas partes al terminar.
+
+2. **Crear el Proyecto en el Panel de destino** como en § F2, con el compose de origen **sin cambios**
+   y sus variables, cambiando solo `POCKET_ID_URL` si cambia el dominio. Con IPs permitidas en la
+   ruta hasta terminar. **Deploy**, y no entres en `/setup`.
+
+3. **Restaurar** en el destino:
+
+   ```bash
+   docker stop <app>
+   docker exec <app>-db dropdb -U pocketid pocketid
+   docker exec <app>-db createdb -U pocketid pocketid
+   docker exec -i <app>-db pg_restore -U pocketid -d pocketid --no-owner --exit-on-error < pocketid.dump
+   docker run --rm -i --volumes-from <app> busybox:1.37.0      sh -c 'find /app/data -mindepth 1 -delete && tar --numeric-owner -xf - -C /app/data' < datos.tar
+   docker start <app>
+   ```
+
+4. **Comprobar:** los dos contenedores `healthy`, ningún `ERR`/`FTL` en `docker logs <app>` (uno sobre
+   _decrypt_ o _encryption_ indica otra `POCKET_ID_ENCRYPTION_KEY`) y los usuarios en la BD:
+   `docker exec <app>-db psql -U pocketid -d pocketid -c 'SELECT username, email FROM users;'`.
+
+5. **Con otro dominio:** entra con `one-time-access-token` (§ F8), registra dos passkeys y envía un
+   enlace de un solo uso al resto. Cambia `OIDC_ISSUER` en el `.env` de cada Panel (§ F7) y el issuer
+   de las demás aplicaciones; las Callback URLs no cambian. Quita las IPs permitidas.
+
+6. Cuando todo funcione, elimina el Proyecto de origen.
+
+---
+
+## G. Servidores remotos (desplegar en otros VPS)
+
+El Panel puede gestionar otros VPS además del suyo. Entra en ellos por SSH con una clave que solo
+vive en su memoria y no abre ningún puerto en su máquina: toda conexión sale del Panel. Diseño
+completo en `docs/superpowers/specs/2026-12-03-multiservidor-design.md`.
+
+> El Panel conecta con los servidores, vigila su estado, levanta su Traefik y despliega en ellos
+> Proyectos de cualquier tipo, también desde repositorio: el Panel descarga el código de GitHub y
+> lo envía al servidor con `git push` por SSH, así que el servidor no necesita acceso a GitHub.
+> También tienen Volúmenes, con su gestor de ficheros, y auto-deploy por sondeo (§ A11), que no
+> necesita que GitHub llegue al Panel. Sus BDs y carpetas de datos entran en la copia diaria y en
+> «Copia ahora», y la copia del Panel guarda los certificados de cada servidor. De momento esas
+> copias no se restauran desde el Panel (a mano, `docs/recuperacion.md`), y el servidor no se
+> cambia tras crearlo.
+
+### G1. Tailscale
+
+El SSH de los servidores no queda abierto a Internet: el Panel llega a ellos por
+[Tailscale](https://tailscale.com). En la máquina del Panel y en cada VPS:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+tailscale up --advertise-tags=tag:panel --accept-dns=false   # en la máquina del Panel
+tailscale up --advertise-tags=tag:vps --accept-dns=false     # en cada VPS
+tailscale ip -4                           # la IP 100.x.y.z que se pone en el Panel
+```
+
+Con `--accept-dns=false` cada máquina sigue usando su DNS de siempre (si no, Tailscale lo sustituye
+y una máquina que resuelve sus dominios con un DNS local deja de hacerlo). Por eso, en el Panel el
+servidor se da de alta por su IP `100.x.y.z`, no por el nombre de Tailscale. No pongas
+`--accept-routes`: si la máquina del Panel está en una red que otro nodo anuncia como subnet router,
+intentaría llegar a su propia red por Tailscale.
+
+En la consola de Tailscale (**Access controls**), **antes** del `tailscale up` (sin las etiquetas
+declaradas, Tailscale las rechaza), que el Panel solo llegue al 22 de los VPS y nada vaya en sentido
+contrario. Si el tailnet ya tiene una política, **añade** estas entradas a la tuya en vez de
+sustituirla, o dejarías sin acceso a las demás máquinas:
+
+```json
+{
+  "tagOwners": {
+    "tag:panel": ["autogroup:admin"],
+    "tag:vps": ["autogroup:admin"]
+  },
+  "acls": [{ "action": "accept", "src": ["tag:panel"], "dst": ["tag:vps:22"] }]
+}
+```
+
+Desactiva **Key expiry** en las máquinas etiquetadas para que no se caigan a los 180 días.
+
+Comprueba desde la máquina del Panel que llega al 22 del VPS también **desde su contenedor**, que es
+quien conecta: `docker compose exec panel nc -vz -w3 <ip-tailscale> 22`.
+
+> Sin Tailscale también funciona con la IP pública del VPS y el 22 abierto: prepara el servidor con
+> `--sin-tailscale` (§ G3). La clave sigue siendo la única forma de entrar y fail2ban corta los
+> intentos repetidos.
+
+### G2. Firewall del VPS
+
+En el firewall del proveedor, solo **80** y **443** de entrada; la salida, sin reglas (Tailscale la
+necesita). El 22 queda cerrado: el Panel entra por la tailnet y, en una emergencia, se usa la consola
+web del proveedor (Hetzner: **Console**). Ciérralo **al final de § G3**, cuando hayas comprobado que
+entras por Tailscale. En Hetzner: **Firewalls** → el del servidor (o **Create Firewall** con **Apply
+to** el servidor) → **Inbound**: borra la regla de SSH y deja TCP 80 y 443. Desde fuera,
+`nc -vz -w5 <IP pública> 22` debe agotar el tiempo.
+
+### G3. Preparar el VPS
+
+Hazlo con el 22 todavía abierto (§ G2 va al final): si algo sale mal, aún puedes entrar a arreglarlo.
+
+1. **Tu usuario de respaldo.** El script desactiva el root por SSH. En el VPS, como `root`, crea un
+   usuario tuyo con sudo y tu clave, y comprueba en **otra terminal** que entra y que `sudo whoami`
+   responde `root`:
+
+   ```bash
+   adduser <usuario>             # la contraseña solo sirve para sudo: el SSH va con clave
+   usermod -aG sudo <usuario>
+   install -d -m 700 -o <usuario> -g <usuario> /home/<usuario>/.ssh
+   install -m 600 -o <usuario> -g <usuario> /root/.ssh/authorized_keys /home/<usuario>/.ssh/authorized_keys
+   ```
+
+   No lo metas en el grupo `docker`: equivale a root sin contraseña. Usa `sudo docker …`.
+
+2. **La clave del Panel.** El Panel no genera claves: créala en tu ordenador, una por servidor y sin
+   contraseña (el Panel no tiene quien la teclee):
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "vicagr-panel <servidor>" -f ~/panel-<servidor>
+   ```
+
+   En **Configuración → Credenciales SSH**, añádela: en **Clave pública**, el contenido de
+   `~/panel-<servidor>.pub`, y en **Clave privada**, el de `~/panel-<servidor>` entero (con las líneas
+   `BEGIN` y `END`). Después borra los dos ficheros (o guarda la privada en vuestro gestor de
+   contraseñas). Es distinta de tu clave personal: así se puede retirar una sin tocar la otra.
+
+3. **El script**, en el VPS como `root` (o con `sudo`). Descárgalo de la versión de tu Panel
+   (`vX.Y.Z`, el `PANEL_VERSION` de su `.env`; un Panel de desarrollo usa `develop`):
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/juveniltri/vicagr-panel/vX.Y.Z/scripts/preparar-servidor.sh
+   less preparar-servidor.sh   # léelo antes de ejecutarlo
+   bash preparar-servidor.sh "<contenido de ~/panel-<servidor>.pub>" --permitir <usuario>
+   ```
+
+   Opciones: `--sin-tailscale` (la clave vale desde cualquier IP) y `--permitir <usuario>` (otro
+   usuario que pueda seguir entrando por SSH; sin él, solo `vicagr`). **Apunta la huella** que muestra
+   al final: la pide § G4.
+
+4. Comprueba que entras con tu usuario **por la IP de Tailscale** y que `sudo` funciona. Solo
+   entonces cierra el 22 (§ G2).
+
+El script se puede repetir. Instala Docker con compose, git y fail2ban. Crea el usuario `vicagr` sin
+contraseña ni sudo, en el grupo `docker`. Crea `/var/vicagr/{repos,traefik/dynamic,traefik/static}`
+y autoriza la clave del Panel con `restrict,port-forwarding,from="100.64.0.0/10"`. En `sshd` desactiva
+el root y las contraseñas, y deja entrar solo a `vicagr`. Al final muestra la huella del servidor.
+
+> El grupo `docker` equivale a root: no hay forma de desplegar contenedores sin ese poder. Lo que
+> se limita es quién llega a ese usuario: solo la clave del Panel y solo desde la tailnet.
+
+### G4. Darlo de alta en el Panel
+
+**Configuración → Servidores → + Servidor**: nombre, host (la IP de Tailscale), puerto 22, usuario
+`vicagr` y la clave del paso G3. **Leer la host key** muestra la huella que presenta el servidor:
+acéptala solo si coincide con la que mostró el script. Si el servidor cambia de host key (por ejemplo,
+al reinstalarlo), el Panel deja de conectar hasta que aceptes la nueva a mano. Si no apuntaste la
+huella, en el VPS: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+
+**Probar conexión** comprueba, por orden, la conexión, Docker, compose, git y que puede escribir en
+`/var/vicagr`. Se para en el primer paso que falla y dice qué hacer.
+
+### G5. Preparar el servidor desde el Panel
+
+**Preparar servidor** deja el VPS listo para recibir Proyectos:
+
+- Marca el servidor como de este Panel en `/var/vicagr/.panel-id`. Si ya lo gestiona otro Panel,
+  se niega a seguir, porque los dos se pisarían la configuración de Traefik. Si es un VPS reutilizado
+  y ese Panel ya no existe, borra el fichero.
+- Crea la red `vicagr-net`.
+- Levanta Traefik con la misma versión que el del Panel, con su compose en
+  `/var/vicagr/traefik/compose.yml` y los certificados en el volumen `vicagr_letsencrypt`.
+- Le aplica la configuración de **Configuración → Proxy**, con el token de Cloudflare si lo hay.
+  Si Traefik no arranca con ella, vuelve a la anterior y muestra su log.
+
+Repítelo después de cambiar la configuración del Proxy o al actualizar el Panel a una versión con
+otro Traefik: el remoto no se actualiza solo.
+
+### G6. Estado y avisos
+
+Cada minuto el Panel lee la CPU, la RAM y el disco de cada servidor, los contenedores en marcha y la
+versión de Docker. Lo muestra en **Configuración → Servidores** y en la tarjeta **VPS** del
+Dashboard. Las listas de Proyectos y el Dashboard marcan cada Proyecto con `local` o el nombre de
+su servidor, en rojo si no responde. Si un servidor falla dos lecturas seguidas, avisa con **Servidor sin conexión** por los
+canales de notificación, y con **Servidor recuperado** cuando vuelve.
+
+Los Proyectos de un servidor sin conexión siguen funcionando: cada VPS tiene su Traefik, que renueva
+sus certificados, y los contenedores tienen `restart: unless-stopped`. Sin el Panel se pierden los
+deploys, la vigilancia y las copias, no el servicio.
+
+### G7. Problemas frecuentes
+
+- **«No responde»:** comprueba `tailscale status` en las dos máquinas y que la ACL de § G1 deja pasar
+  al 22. Desde la máquina del Panel: `nc -vz <ip-tailscale> 22`.
+- **«Clave rechazada para el usuario vicagr»:** la clave pública no está en
+  `/home/vicagr/.ssh/authorized_keys`, o el Panel no llega desde la tailnet (`from=`). Vuelve a
+  ejecutar el script con la clave correcta o con `--sin-tailscale`.
+- **«Sin permiso sobre Docker»:** `usermod -aG docker vicagr`. Si el Panel tenía una conexión
+  abierta de antes, pulsa **Reconectar**.
+- **Lleva un rato sin conexión aunque el VPS ya responde:** **Reconectar** cierra la conexión que
+  el Panel mantiene abierta y conecta de nuevo.
+- **«Este servidor lo gestiona otro Panel»:** ver § G5.

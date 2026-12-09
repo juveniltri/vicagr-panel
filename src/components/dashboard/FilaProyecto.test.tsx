@@ -32,6 +32,7 @@ const base: ProyectoResumen = {
   nombre: "dp",
   clienteSlug: "microcapilar",
   estado: "running",
+  servidor: null,
   dominio: "dp.microcapilar.es",
   repositorioUrl: "https://github.com/microcapilar/dp",
   rama: "main",
@@ -53,11 +54,11 @@ const base: ProyectoResumen = {
   },
 };
 
-function renderFila(p: ProyectoResumen = base) {
+function renderFila(p: ProyectoResumen = base, conServidores = false) {
   return render(
     <table>
       <tbody>
-        <FilaProyecto p={p} />
+        <FilaProyecto p={p} conServidores={conServidores} />
       </tbody>
     </table>,
   );
@@ -66,6 +67,29 @@ function renderFila(p: ProyectoResumen = base) {
 beforeEach(() => vi.clearAllMocks());
 
 describe("FilaProyecto", () => {
+  it("con servidores dados de alta, el servidor va en su propia celda como texto", () => {
+    renderFila(
+      { ...base, servidor: { nombre: "vps-prod", sinConexion: false } },
+      true,
+    );
+    const celdas = screen.getAllByRole("cell");
+    expect(celdas[2]).toHaveTextContent(/^vps-prod$/);
+    const texto = screen.getByTitle("Desplegado en vps-prod");
+    expect(texto).not.toHaveClass("border");
+    // Not repeated under the name.
+    expect(celdas[0]).not.toHaveTextContent("vps-prod");
+  });
+
+  it("un Proyecto local dice local en esa celda", () => {
+    renderFila(base, true);
+    expect(screen.getAllByRole("cell")[2]).toHaveTextContent(/^local$/);
+  });
+
+  it("sin servidores no muestra la etiqueta: todo es local", () => {
+    renderFila();
+    expect(screen.queryByText("local")).not.toBeInTheDocument();
+  });
+
   it("enlaza al detalle y muestra estado, tipo, dominio y commit corto", () => {
     renderFila();
     const fila = screen.getByRole("row");

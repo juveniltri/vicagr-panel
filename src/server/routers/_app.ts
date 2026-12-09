@@ -6,6 +6,7 @@ import { credencialesRouter } from "./credenciales";
 import { proyectosRouter } from "./proyectos";
 import { proxyRouter } from "./proxy";
 import { rutasRouter } from "./rutas";
+import { servidoresRouter } from "./servidores";
 import { usuariosRouter } from "./usuarios";
 import { variablesRouter } from "./variables";
 import { volumenesRouter } from "./volumenes";
@@ -18,6 +19,7 @@ export const appRouter = router({
   proyectos: proyectosRouter,
   proxy: proxyRouter,
   rutas: rutasRouter,
+  servidores: servidoresRouter,
   usuarios: usuariosRouter,
   variables: variablesRouter,
   volumenes: volumenesRouter,

@@ -6,9 +6,17 @@ import { eliminarClienteAction } from "@/app/(panel)/actions";
 import type { ClienteConProyectos } from "@/lib/schemas/dashboard";
 import { ClienteFormModal } from "./ClienteForm";
 import { FilaProyecto } from "./FilaProyecto";
-import { ProyectoFormModal } from "./ProyectoForm";
+import { ProyectoFormModal, type ServidorElegible } from "./ProyectoForm";
 
-export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
+export function ClientSection({
+  cliente,
+  servidores = [],
+  conServidores = false,
+}: {
+  cliente: ClienteConProyectos;
+  servidores?: ServidorElegible[];
+  conServidores?: boolean;
+}) {
   const router = useRouter();
   const [showEditCliente, setShowEditCliente] = useState(false);
   const [showNuevoProyecto, setShowNuevoProyecto] = useState(false);
@@ -106,6 +114,9 @@ export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
               <tr className="text-left text-text-muted">
                 <th className="px-5 py-2.5 font-medium">Proyecto</th>
                 <th className="px-3 py-2.5 font-medium">Tipo</th>
+                {conServidores && (
+                  <th className="px-3 py-2.5 font-medium">Servidor</th>
+                )}
                 <th className="px-3 py-2.5 font-medium">Dominio</th>
                 <th className="px-3 py-2.5 font-medium">Commit</th>
                 <th className="px-3 py-2.5 font-medium">Último deploy</th>
@@ -116,7 +127,11 @@ export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
             </thead>
             <tbody>
               {cliente.proyectos.map((proyecto) => (
-                <FilaProyecto key={proyecto.id} p={proyecto} />
+                <FilaProyecto
+                  key={proyecto.id}
+                  p={proyecto}
+                  conServidores={conServidores}
+                />
               ))}
             </tbody>
           </table>
@@ -137,6 +152,7 @@ export function ClientSection({ cliente }: { cliente: ClienteConProyectos }) {
       {showNuevoProyecto && (
         <ProyectoFormModal
           clienteId={cliente.id}
+          servidores={servidores}
           onClose={() => setShowNuevoProyecto(false)}
         />
       )}

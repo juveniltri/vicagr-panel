@@ -77,4 +77,7 @@ export async function register() {
 
   const { iniciarVigilancia } = await import("@/lib/vigilancia");
   iniciarVigilancia();
+
+  const { iniciarSondeo } = await import("@/lib/github/sondeo");
+  iniciarSondeo();
 }

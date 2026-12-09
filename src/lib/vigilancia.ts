@@ -1,10 +1,13 @@
 import { env } from "@/env";
 import { estaRestaurando } from "@/lib/backups/restaurando";
+import type { Destino } from "@/lib/destino";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { listarServicios } from "@/lib/docker/proyectos";
 import { comprobarSalud } from "@/lib/health";
 import { logger } from "@/lib/logger";
 import { enviarNotificacion } from "@/lib/notificaciones";
 import { prisma } from "@/lib/prisma";
+import { comprobarServidores } from "@/lib/servidores/estado";
 import { obtenerMetricas } from "@/lib/system/metrics";
 
 const log = logger.child({ module: "vigilancia" });
@@ -88,6 +91,7 @@ export async function reconciliarEstados(): Promise<void> {
         id: true,
         nombre: true,
         estado: true,
+        servidorId: true,
         cliente: { select: { slug: true } },
         deploys: {
           orderBy: { iniciadoEn: "desc" },
@@ -97,9 +101,36 @@ export async function reconciliarEstados(): Promise<void> {
       },
     });
 
+    // One connection per Servidor and pass, however many Proyectos it runs.
+    const destinos = new Map<string | null, Promise<Destino>>();
+    const destinoDeProyecto = (servidorId: string | null) => {
+      let destino = destinos.get(servidorId);
+      if (!destino) {
+        destino = destinoDe({ servidorId });
+        destinos.set(servidorId, destino);
+      }
+      return destino;
+    };
+
     for (const p of proyectos) {
       if (estaRestaurando(p.id)) continue;
-      const servicios = await listarServicios(p.cliente.slug, p.nombre);
+      let servicios: Awaited<ReturnType<typeof listarServicios>>;
+      try {
+        servicios = await listarServicios(
+          p.cliente.slug,
+          p.nombre,
+          await destinoDeProyecto(p.servidorId),
+        );
+      } catch (err) {
+        if (!p.servidorId) throw err;
+        // An unreachable Servidor is already reported as such by its own
+        // check: its Proyectos keep their Estado instead of all "falling".
+        log.warn(
+          { err, proyectoId: p.id },
+          "No se pudo leer el estado de un Proyecto remoto",
+        );
+        continue;
+      }
       const caidos = servicios.filter(
         // "deploying" is Docker's restarting: a crash loop.
         (s) => s.estado === "error" || s.estado === "deploying",
@@ -174,5 +205,6 @@ export function iniciarVigilancia(): void {
     void reconciliarEstados();
     comprobarDisco();
     void enviarLatido();
+    void comprobarServidores();
   }, 60_000);
 }

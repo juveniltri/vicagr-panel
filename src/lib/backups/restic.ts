@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ErrorProceso, ejecutar, type Proceso } from "./procesos";
+import type { Retencion } from "./repositorio";
 
 export type Restic = {
   env: Record<string, string>;
@@ -122,7 +123,26 @@ export async function crearSnapshot(
   return parsearResumenBackup(salida);
 }
 
-export async function aplicarRetencion(r: Restic): Promise<void> {
+// A forget without any --keep-* keeps nothing it is told to drop: at least the
+// daily copies always stay.
+export function argsRetencion(r: Retencion): string[] {
+  if (r.diarias < 1)
+    throw new Error("La retención debe guardar al menos una copia diaria");
+  return (
+    [
+      ["--keep-daily", r.diarias],
+      ["--keep-weekly", r.semanales],
+      ["--keep-monthly", r.mensuales],
+    ] as const
+  )
+    .filter(([, n]) => n > 0)
+    .flatMap(([opcion, n]) => [opcion, String(n)]);
+}
+
+export async function aplicarRetencion(
+  r: Restic,
+  retencion: Retencion,
+): Promise<void> {
   await restic(conLimite(r, LIMITE_RETENCION_MS), [
     "forget",
     "--json",
@@ -130,10 +150,7 @@ export async function aplicarRetencion(r: Restic): Promise<void> {
     ETIQUETA,
     "--group-by",
     "host,tags",
-    "--keep-daily",
-    "7",
-    "--keep-weekly",
-    "4",
+    ...argsRetencion(retencion),
   ]);
 }
 
@@ -227,11 +244,9 @@ export async function listarSnapshotsProyectos(
 
 export async function olvidar(
   r: Restic,
-  p: {
-    etiquetas: string[];
-    politica: "7+4" | "30d" | "todo";
-    ids?: string[];
-  },
+  p:
+    | { etiquetas: string[]; politica: "programadas"; retencion: Retencion }
+    | { etiquetas: string[]; politica: "todo"; ids?: string[] },
 ): Promise<void> {
   const conTope = conLimite(r, LIMITE_RETENCION_MS);
   if (p.politica === "todo") {
@@ -247,9 +262,7 @@ export async function olvidar(
     p.etiquetas.join(","),
     "--group-by",
     "host,paths",
-    ...(p.politica === "7+4"
-      ? ["--keep-daily", "7", "--keep-weekly", "4"]
-      : ["--keep-within", "30d"]),
+    ...argsRetencion(p.retencion),
   ]);
 }
 

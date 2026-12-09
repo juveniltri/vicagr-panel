@@ -10,6 +10,7 @@ import { ErrorProceso } from "./procesos";
 import {
   abrirOInicializar,
   aplicarRetencion,
+  argsRetencion,
   crearSnapshot,
   crearSnapshotStdin,
   listarSnapshots,
@@ -166,10 +167,15 @@ describe("comandos", () => {
   // forget and prune print nothing while they work: without a limit a hung
   // destination would keep the backups lock.
   it.each([
-    ["aplicarRetencion", () => aplicarRetencion(r), LIMITE_RETENCION_MS],
+    [
+      "aplicarRetencion",
+      () => aplicarRetencion(r, { diarias: 7, semanales: 4, mensuales: 6 }),
+      LIMITE_RETENCION_MS,
+    ],
     [
       "olvidar",
-      () => olvidar(r, { etiquetas: ["proyecto"], politica: "30d" }),
+      () =>
+        olvidar(r, { etiquetas: ["proyecto"], politica: "todo", ids: ["a"] }),
       LIMITE_RETENCION_MS,
     ],
     ["podar", () => podar(r), LIMITE_PODA_MS],
@@ -195,9 +201,9 @@ describe("comandos", () => {
     expect(signal.aborted).toBe(true);
   });
 
-  it("aplicarRetencion: 7 diarias y 4 semanales por etiqueta", async () => {
+  it("aplicarRetencion: diarias, semanales y mensuales por etiqueta", async () => {
     mockEjecutar.mockResolvedValueOnce("[]");
-    await aplicarRetencion(r);
+    await aplicarRetencion(r, { diarias: 7, semanales: 4, mensuales: 6 });
     expect(mockEjecutar.mock.calls[0]![1]).toEqual([
       "-o",
       "sftp.command=ssh",
@@ -211,7 +217,20 @@ describe("comandos", () => {
       "7",
       "--keep-weekly",
       "4",
+      "--keep-monthly",
+      "6",
     ]);
+  });
+
+  it("argsRetencion: omite los que valen 0 y exige alguna diaria", () => {
+    expect(argsRetencion({ diarias: 3, semanales: 0, mensuales: 0 })).toEqual([
+      "--keep-daily",
+      "3",
+    ]);
+    // A forget without --keep-daily could drop every copy.
+    expect(() =>
+      argsRetencion({ diarias: 0, semanales: 4, mensuales: 6 }),
+    ).toThrow(/al menos una copia diaria/);
   });
 
   it("listarSnapshots: solo los de la etiqueta panel", async () => {
@@ -409,10 +428,13 @@ describe("snapshots de Proyectos", () => {
     expect(mockEjecutar.mock.calls[1]![1].at(-1)).toBe("proyecto");
   });
 
-  it("olvidar: 7+4, 30d y todo (solo por ids)", async () => {
+  it("olvidar: programadas y todo (solo por ids)", async () => {
     mockEjecutar.mockResolvedValue("[]");
-    await olvidar(r, { etiquetas: ["proyecto", "p:1"], politica: "7+4" });
-    await olvidar(r, { etiquetas: ["proyecto"], politica: "30d" });
+    await olvidar(r, {
+      etiquetas: ["proyecto", "p:1"],
+      politica: "programadas",
+      retencion: { diarias: 7, semanales: 4, mensuales: 6 },
+    });
     await olvidar(r, {
       etiquetas: ["proyecto"],
       politica: "todo",
@@ -431,19 +453,17 @@ describe("snapshots de Proyectos", () => {
       "7",
       "--keep-weekly",
       "4",
+      "--keep-monthly",
+      "6",
     ]);
-    expect(mockEjecutar.mock.calls[1]![1].slice(-2)).toEqual([
-      "--keep-within",
-      "30d",
-    ]);
-    expect(mockEjecutar.mock.calls[2]![1]).toEqual([
+    expect(mockEjecutar.mock.calls[1]![1]).toEqual([
       ...base,
       "forget",
       "--json",
       "a",
       "b",
     ]);
-    expect(mockEjecutar).toHaveBeenCalledTimes(3);
+    expect(mockEjecutar).toHaveBeenCalledTimes(2);
   });
 
   it("podar y volcarSnapshot", async () => {

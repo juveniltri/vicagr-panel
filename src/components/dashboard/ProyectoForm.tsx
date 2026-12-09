@@ -26,6 +26,8 @@ const PLANTILLAS: { value: Plantilla; label: string }[] = [
   { value: "nextjs", label: "Next.js" },
 ];
 
+const EN_EL_PANEL = "";
+
 const USA_REPO: TipoProyecto[] = ["dockerfile", "nodejs"];
 const REPO_OPCIONAL: TipoProyecto[] = ["compose"];
 
@@ -47,15 +49,20 @@ type ProyectoEditable = {
   limiteCpus?: number;
 };
 
+export type ServidorElegible = { id: string; nombre: string };
+
 type ModalProps = {
   clienteId?: string;
   proyecto?: ProyectoEditable;
+  // Only offered when creating: a Proyecto never moves between Servidores.
+  servidores?: ServidorElegible[];
   onClose: () => void;
 };
 
 export function ProyectoFormModal({
   clienteId,
   proyecto,
+  servidores = [],
   onClose,
 }: ModalProps) {
   const router = useRouter();
@@ -85,6 +92,7 @@ export function ProyectoFormModal({
   );
   const [cpus, setCpus] = useState(String(proyecto?.limiteCpus ?? ""));
   const [plantilla, setPlantilla] = useState<Plantilla>("ninguna");
+  const [servidorId, setServidorId] = useState(EN_EL_PANEL);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,6 +110,15 @@ export function ProyectoFormModal({
       setStartCommand("npm start");
     }
   }
+  function elegirServidor(elegido: string) {
+    setServidorId(elegido);
+  }
+  const remoto = servidorId !== EN_EL_PANEL;
+  const opcionesServidor = [
+    { value: EN_EL_PANEL, label: "Este Panel" },
+    ...servidores.map((sv) => ({ value: sv.id, label: sv.nombre })),
+  ];
+
   // The Panel only limits the composes it generates.
   const mostrarLimites =
     proyecto?.limiteMemoriaMb != null && tipo !== "compose";
@@ -125,6 +142,13 @@ export function ProyectoFormModal({
       tipo === "dockerfile" ? dockerfilePath.trim() || undefined : undefined;
     const buildCommandFinal =
       tipo === "nodejs" ? buildCommand.trim() || undefined : undefined;
+    const plantillaFinal =
+      plantilla === "wordpress" ? ("wordpress" as const) : undefined;
+    const opcionales: [plantilla?: "wordpress", servidorId?: string] = remoto
+      ? [plantillaFinal, servidorId]
+      : plantillaFinal
+        ? [plantillaFinal]
+        : [];
     const startCommandFinal =
       tipo === "nodejs" ? startCommand.trim() || undefined : undefined;
 
@@ -159,7 +183,7 @@ export function ProyectoFormModal({
           dockerfilePathFinal,
           buildCommandFinal,
           startCommandFinal,
-          ...(plantilla === "wordpress" ? (["wordpress"] as const) : []),
+          ...opcionales,
         );
     if (result?.error) {
       setError(result.error);
@@ -215,6 +239,29 @@ export function ProyectoFormModal({
                   Crea WordPress con su base de datos MariaDB, volúmenes para
                   wp-content y los datos, y contraseñas aleatorias en Variables.
                   Queda listo para instalar tras el primer deploy.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!isEdit && servidores.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="servidor"
+                className="font-body text-xs text-text-muted"
+              >
+                Servidor
+              </label>
+              <Listbox
+                id="servidor"
+                value={servidorId}
+                options={opcionesServidor}
+                onChange={elegirServidor}
+              />
+              {remoto && (
+                <p className="font-body text-[11px] text-text-muted">
+                  De momento, los Proyectos de otro servidor no tienen copias.
+                  El servidor no se puede cambiar después.
                 </p>
               )}
             </div>

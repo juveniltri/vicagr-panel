@@ -20,6 +20,12 @@ const {
 
 vi.mock("./deploy", () => ({ deployProyecto: mockDeployProyecto }));
 vi.mock("./proyectos", () => ({ estadoContenedores: mockEstadoContenedores }));
+const { mockDestinoDe } = vi.hoisted(() => ({
+  mockDestinoDe: vi.fn(async (p: { servidorId?: string | null }) => ({
+    servidorId: p.servidorId ?? null,
+  })),
+}));
+vi.mock("./destinoRemoto", () => ({ destinoDe: mockDestinoDe }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     deploy: {
@@ -304,6 +310,36 @@ describe("limpiarDeploysHuerfanos", () => {
     mockDeployCreate.mockResolvedValue({ id: "d1" });
     mockProyectoFindMany.mockResolvedValue([]);
     mockEstadoContenedores.mockResolvedValue("running");
+  });
+
+  it("lee el estado de un Proyecto remoto en su servidor; sin conexión queda en error", async () => {
+    mockProyectoFindMany.mockResolvedValue([
+      {
+        id: "p1",
+        nombre: "web",
+        servidorId: "srv-1",
+        cliente: { slug: "acme" },
+      },
+      {
+        id: "p2",
+        nombre: "api",
+        servidorId: "srv-2",
+        cliente: { slug: "acme" },
+      },
+    ]);
+    mockDestinoDe
+      .mockResolvedValueOnce({ servidorId: "srv-1" })
+      .mockRejectedValueOnce(new Error("timed out"));
+
+    await limpiarDeploysHuerfanos(MOTIVO);
+
+    expect(mockEstadoContenedores).toHaveBeenCalledWith("acme", "web", {
+      servidorId: "srv-1",
+    });
+    expect(mockProyectoUpdate).toHaveBeenCalledWith({
+      where: { id: "p2" },
+      data: { estado: "error" },
+    });
   });
 
   it("marca como cancelados los deploys en curso sin proceso vivo", async () => {

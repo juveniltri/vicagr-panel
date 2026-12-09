@@ -91,4 +91,17 @@ describe("auxiliar", () => {
     expect(await limpiarAuxiliaresHuerfanos()).toBe(0);
     expect(mockEjecutar).toHaveBeenCalledTimes(1);
   });
+
+  it("elimina el contenedor en el servidor donde corre", async () => {
+    mockEjecutar.mockResolvedValue("");
+    await eliminarAuxiliar("aux", (p) => ({
+      comando: "ssh",
+      args: ["vps", "--", p.comando, ...p.args],
+    }));
+    expect(mockEjecutar).toHaveBeenCalledWith(
+      "ssh",
+      ["vps", "--", "docker", "rm", "-f", "aux"],
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
 });

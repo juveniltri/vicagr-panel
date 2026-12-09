@@ -100,7 +100,12 @@ vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 const { mockLeerCertificados } = vi.hoisted(() => ({
   mockLeerCertificados: vi.fn().mockResolvedValue({}),
 }));
-vi.mock("@/lib/ssl/acme", () => ({ leerCertificados: mockLeerCertificados }));
+vi.mock("@/lib/ssl/acme", () => ({
+  leerCertificados: mockLeerCertificados,
+  certificadosDelServidor: vi.fn((id: string | null) =>
+    mockLeerCertificados(id),
+  ),
+}));
 
 vi.mock("@/env", () => ({
   env: { PANEL_DOMAIN: "panel.vicagr.com", NODE_ENV: "test" },
@@ -123,6 +128,7 @@ function proyecto(
     tipo: string;
     puerto: number | null;
     clienteId: string;
+    servidorId: string | null;
   }> = {},
 ) {
   const p = { id, clienteId: "c1", tipo: "compose", puerto: 3000, ...extra };
@@ -161,6 +167,25 @@ describe("rutas.crear", () => {
       }),
     ]);
     expect(mockSincronizar).toHaveBeenCalledWith("c1");
+  });
+
+  it("en un Proyecto de un servidor remoto guarda la ruta y sincroniza el Traefik del Cliente", async () => {
+    proyecto("p1", { servidorId: "srv-1" });
+
+    await (
+      await caller()
+    ).crear({ proyectoId: "p1", dominio: "app.example.com" });
+
+    expect(rutas).toHaveLength(1);
+    expect(mockSincronizar).toHaveBeenCalledWith("c1");
+  });
+
+  it("lista los certificados del servidor del Proyecto", async () => {
+    proyecto("p1", { servidorId: "srv-1" });
+
+    await (await caller()).listar({ proyectoId: "p1" });
+
+    expect(mockLeerCertificados).toHaveBeenCalledWith("srv-1");
   });
 
   it("guarda path, Servicio, puerto y redirección www", async () => {

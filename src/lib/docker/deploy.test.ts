@@ -6,6 +6,7 @@ const {
   mockSpawn,
   mockWriteFile,
   mockMkdir,
+  mockRm,
   mockUnlink,
   mockListContainers,
   mockConnect,
@@ -56,6 +57,7 @@ const {
     mockWriteFile: vi.fn().mockResolvedValue(undefined),
     mockMkdir: vi.fn().mockResolvedValue(undefined),
     mockUnlink: vi.fn().mockResolvedValue(undefined),
+    mockRm: vi.fn().mockResolvedValue(undefined),
     mockReadFile: vi.fn().mockResolvedValue(""),
     mockListContainers: vi.fn().mockResolvedValue([]),
     mockConnect: vi.fn().mockResolvedValue(undefined),
@@ -90,6 +92,7 @@ vi.mock("node:fs/promises", () => ({
   writeFile: mockWriteFile,
   mkdir: mockMkdir,
   unlink: mockUnlink,
+  rm: mockRm,
   readFile: mockReadFile,
   readdir: mockReaddir,
   stat: mockStat,
@@ -111,7 +114,9 @@ vi.mock("dockerode", () => ({
   }),
 }));
 
+import Docker from "dockerode";
 import { ErrorProceso } from "@/lib/backups/procesos";
+import type { Destino } from "@/lib/destino";
 import {
   borrarFicherosProyecto,
   deployProyecto,
@@ -133,6 +138,33 @@ const baseParams = {
   clienteSlug: "acme",
   proyectoNombre: "web-app",
 };
+
+// A Servidor whose files are kept in memory: what the deploy writes there.
+function destinoRemoto() {
+  const escritos = new Map<string, { contenido: string; modo?: number }>();
+  const destino: Destino = {
+    servidorId: "srv-1",
+    nombre: "hetzner-1",
+    docker: new Docker(),
+    proceso: (p) => ({
+      comando: "ssh",
+      args: ["hetzner-1", p.comando, ...p.args],
+      env: p.env,
+    }),
+    reposDir: "/remoto/repos",
+    git: { sshCommand: "ssh -F cfg", host: "srv-1" },
+    ficheros: {
+      escribir: vi.fn(async (ruta, contenido, opciones) => {
+        escritos.set(ruta, { contenido, modo: opciones?.modo });
+      }),
+      leer: vi.fn(
+        async (ruta: string) => escritos.get(ruta)?.contenido ?? null,
+      ),
+      borrar: vi.fn(async () => {}),
+    },
+  };
+  return { destino, escritos };
+}
 
 describe("deployProyecto", () => {
   beforeEach(() => {
@@ -163,6 +195,37 @@ describe("deployProyecto", () => {
     expect(
       spawnArgs.some((a) => a.includes("docker-compose.network.yml")),
     ).toBe(false);
+  });
+
+  it("lanza Docker en el Destino del Proyecto: compose, red y limpieza", async () => {
+    const { destino: remoto } = destinoRemoto();
+
+    await deployProyecto({
+      ...baseParams,
+      repoUrl: null,
+      composeContent: "services:\n  web:\n    image: nginx:alpine\n",
+      destino: remoto,
+    });
+
+    expect(mockSpawn).toHaveBeenCalledWith(
+      "ssh",
+      expect.arrayContaining(["hetzner-1", "docker", "compose"]),
+      expect.objectContaining({
+        env: expect.objectContaining({ DOCKER_BUILDKIT: "1" }),
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(mockExecFile).toHaveBeenCalledWith(
+        "ssh",
+        ["hetzner-1", "docker", "image", "prune", "-f"],
+        expect.any(Function),
+      ),
+    );
+    expect(mockExecFile).not.toHaveBeenCalledWith(
+      "docker",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it("no escribe ningún archivo override de red", async () => {
@@ -651,6 +714,128 @@ describe("deployProyecto — composeContent (compose editor)", () => {
     );
   });
 
+  it("en un servidor remoto escribe el compose y el .env en el servidor, no en el Panel", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({
+      ...baseParams,
+      repoUrl: null,
+      composeContent: composeYaml,
+      variables: [{ clave: "SECRET", valor: "abc123" }],
+      destino,
+    });
+
+    expect(
+      escritos.get("/remoto/repos/acme/.panel/web-app.docker-compose.yml")
+        ?.contenido,
+    ).toContain("nginx:alpine");
+    expect(escritos.get("/remoto/repos/acme/.panel/web-app.env")).toEqual({
+      contenido: "SECRET=abc123",
+      modo: 0o600,
+    });
+    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockMkdir).not.toHaveBeenCalled();
+    const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+    expect(spawnArgs).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+        "--env-file",
+        "/remoto/repos/acme/.panel/web-app.env",
+      ]),
+    );
+  });
+
+  // The Servidor never reaches GitHub: the Panel fetches into its own clone
+  // and pushes the commit over its SSH connection.
+  it("en un servidor remoto clona en el Panel y envía el commit con git push", async () => {
+    const { destino } = destinoRemoto();
+    mockExecFile.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        cb: (err: null, stdout: string, stderr: string) => void,
+      ) => cb(null, args.includes("rev-parse") ? "abc1234def\n" : "", ""),
+    );
+
+    const { sha } = await deployProyecto({ ...baseParams, destino });
+
+    expect(sha).toBe("abc1234def");
+    const gitArgs = mockExecFile.mock.calls.map(([, a]) => a as string[]);
+    expect(gitArgs).toContainEqual(
+      expect.arrayContaining(["-C", "/var/vicagr/repos/acme/web-app", "fetch"]),
+    );
+    const llamadas = mockEjecutar.mock.calls.map(
+      ([c, a, o]) => [c, a, o] as [string, string[], { env?: object }],
+    );
+    const push = llamadas.find(([c, a]) => c === "git" && a.includes("push"));
+    expect(push?.[1]).toEqual([
+      "-C",
+      "/var/vicagr/repos/acme/web-app",
+      "push",
+      "--force",
+      "--quiet",
+      "srv-1:/remoto/repos/acme/web-app",
+      "abc1234def:refs/vicagr/deploy",
+    ]);
+    expect(push?.[2].env).toEqual({ GIT_SSH_COMMAND: "ssh -F cfg" });
+    const enServidor = llamadas
+      .filter(([c]) => c === "ssh")
+      .map(([, a]) => a.join(" "));
+    expect(enServidor.findIndex((s) => s.includes("git init"))).toBeLessThan(
+      llamadas.indexOf(push!),
+    );
+    expect(
+      enServidor.some(
+        (s) =>
+          s.includes("checkout") &&
+          s.endsWith("/remoto/repos/acme/web-app abc1234def"),
+      ),
+    ).toBe(true);
+    // Docker on the Servidor builds from its copy, never from the Panel's.
+    const compose = mockSpawn.mock.calls.find(([c]) => c === "ssh")?.[1];
+    expect(compose).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "/remoto/repos/acme/web-app/docker-compose.yml",
+      ]),
+    );
+  });
+
+  it("en un servidor remoto escribe el .env de un compose del repo en el servidor", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({
+      ...baseParams,
+      variables: [{ clave: "A", valor: "1" }],
+      destino,
+    });
+
+    expect(escritos.get("/remoto/repos/acme/web-app/.env")).toEqual({
+      contenido: "A=1",
+      modo: 0o600,
+    });
+    expect(mockWriteFile).not.toHaveBeenCalledWith(
+      expect.stringContaining(".env"),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("en un servidor remoto genera el compose de Node.js con el contexto del servidor", async () => {
+    const { destino, escritos } = destinoRemoto();
+
+    await deployProyecto({ ...baseParams, tipo: "nodejs", destino });
+
+    const compose = escritos.get(
+      "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+    )?.contenido;
+    expect(compose).toContain(`context: "/remoto/repos/acme/web-app"`);
+    expect(escritos.has("/remoto/repos/acme/.panel/web-app.Dockerfile")).toBe(
+      true,
+    );
+  });
+
   it("escribe composeContent en panelDir como fichero compose", async () => {
     await deployProyecto({ ...baseParams, composeContent: composeYaml });
 
@@ -732,7 +917,10 @@ describe("deployProyecto — composeContent (compose editor)", () => {
     expect(
       vi.mocked(mockWriteFile).mock.calls.filter(([p]) => p === comun),
     ).toHaveLength(0);
-    expect(mockUnlink).toHaveBeenCalledWith(comun);
+    expect(mockRm).toHaveBeenCalledWith(comun, {
+      recursive: true,
+      force: true,
+    });
   });
 
   it("compose pegado: env_file: .env apunta al fichero del propio Proyecto", async () => {
@@ -988,7 +1176,7 @@ describe("deployProyecto — variables build-time y GIT_SHA_SHORT", () => {
     expect(dockerfile?.[1]).toContain("FROM node:22-alpine AS runner");
     // Node 20 is out of support (no security patches) since April 2026.
     expect(dockerfile?.[1]).not.toContain("node:20");
-    expect(mockUnlink).toHaveBeenCalledWith(envLocal);
+    expect(mockRm).toHaveBeenCalledWith(envLocal, expect.anything());
   });
 
   // The app's dotenv (Next, Vite) can't escape a quote and expands $: wrap in
@@ -1163,6 +1351,37 @@ describe("deployProyecto — limpieza de disco", () => {
   it("tras un deploy correcto borra las imágenes sin uso y la caché de build de más de 7 días", async () => {
     await deployProyecto(baseParams);
 
+    await vi.waitFor(() =>
+      expect(llamadasDocker()).toEqual([
+        "image prune -f",
+        "builder prune -f --filter until=168h",
+      ]),
+    );
+  });
+
+  // With a lot of build cache the prune takes long, and the deploy is
+  // already done: it must not hold the result back.
+  it("el deploy termina sin esperar a la limpieza, y no se lanzan dos a la vez", async () => {
+    const pendientes: Array<() => void> = [];
+    mockExecFile.mockImplementation(
+      (
+        cmd: string,
+        _args: string[],
+        cb: (err: null, stdout: string, stderr: string) => void,
+      ) =>
+        cmd === "docker"
+          ? pendientes.push(() => cb(null, "", ""))
+          : cb(null, "", ""),
+    );
+
+    await deployProyecto(baseParams);
+    await deployProyecto(baseParams);
+
+    expect(llamadasDocker()).toEqual(["image prune -f"]);
+    while (pendientes.length) {
+      pendientes.shift()!();
+      await new Promise((r) => setImmediate(r));
+    }
     expect(llamadasDocker()).toEqual([
       "image prune -f",
       "builder prune -f --filter until=168h",
@@ -1261,6 +1480,90 @@ describe("deployProyecto — Volúmenes nuevos", () => {
       expect.anything(),
     );
     expect(ordenDe(mockEncadenar)).toBeLessThan(ordenDe(mockSpawn));
+  });
+
+  // The Panel cannot see the Servidor's disk: one script there checks for
+  // links, creates the folder and says whether it is empty.
+  describe("en un servidor remoto", () => {
+    const rutaRemota = "/remoto/repos/acme/web-app/volumes/uploads";
+    const enRemoto = (destino: Destino) => ({
+      ...conVolumen,
+      volumenes: [
+        { rutaHost: rutaRemota, rutaContenedor: "/var/www/html/wp-content" },
+      ],
+      destino,
+    });
+    const estado = (respuesta: string | Error) =>
+      mockEjecutar.mockImplementation(async (_c: string, args: string[]) => {
+        if (!args.join(" ").includes("ls -A")) return "";
+        if (respuesta instanceof Error) throw respuesta;
+        return respuesta;
+      });
+
+    it("siembra el Volumen vacío en el servidor, sin tocar el disco del Panel", async () => {
+      const { destino } = destinoRemoto();
+      estado("vacio 0\n");
+      mockListContainers.mockResolvedValue([{ Id: "previo123", Labels: {} }]);
+
+      await deployProyecto(enRemoto(destino));
+
+      const consulta = mockEjecutar.mock.calls.find(([, a]) =>
+        (a as string[]).join(" ").includes("ls -A"),
+      );
+      expect(consulta?.[0]).toBe("ssh");
+      expect(consulta?.[1]).toEqual(
+        expect.arrayContaining(["/remoto/repos", rutaRemota]),
+      );
+      expect(mockReaddir).not.toHaveBeenCalledWith(rutaRemota);
+      expect(mockMkdir).not.toHaveBeenCalledWith(rutaRemota, expect.anything());
+      const [origen, destinoTar] = mockEncadenar.mock.calls[0];
+      expect(origen.comando).toBe("ssh");
+      expect(destinoTar.args).toEqual(
+        expect.arrayContaining([`${rutaRemota}:/destino`]),
+      );
+    });
+
+    it("no siembra un Volumen que ya tiene datos", async () => {
+      const { destino } = destinoRemoto();
+      estado("lleno 0\n");
+
+      await deployProyecto(enRemoto(destino));
+
+      expect(mockEncadenar).not.toHaveBeenCalled();
+    });
+
+    it("cancela el deploy si la carpeta del Volumen pasa por un enlace", async () => {
+      const { destino } = destinoRemoto();
+      estado(new ErrorProceso("enlace", 4, ""));
+
+      await expect(deployProyecto(enRemoto(destino))).rejects.toThrow(
+        /enlace simbólico/,
+      );
+      expect(mockSpawn).not.toHaveBeenCalledWith(
+        "ssh",
+        expect.arrayContaining(["up"]),
+        expect.anything(),
+      );
+    });
+
+    it("en Node.js entrega al usuario node un Volumen que no es suyo", async () => {
+      const { destino } = destinoRemoto();
+      estado("lleno 0\n");
+
+      await deployProyecto({
+        ...enRemoto(destino),
+        tipo: "nodejs",
+        imagenUrl: undefined,
+      });
+
+      const chown = mockEjecutar.mock.calls.find(([, a]) =>
+        (a as string[]).includes("chown"),
+      );
+      expect(chown?.[0]).toBe("ssh");
+      expect(chown?.[1]).toEqual(
+        expect.arrayContaining([`${rutaRemota}:/destino`, "1000:1000"]),
+      );
+    });
   });
 
   it("no toca un Volumen que ya tiene ficheros", async () => {
@@ -1589,7 +1892,7 @@ describe("deployProyecto — Volúmenes dentro del clon", () => {
       expect.arrayContaining([
         `init ${repo}`,
         `-C ${repo} remote add origin https://github.com/org/repo`,
-        `-C ${repo} fetch origin`,
+        `-C ${repo} fetch origin +refs/heads/main:refs/remotes/origin/main`,
       ]),
     );
   });
@@ -1674,7 +1977,7 @@ describe("borrarFicherosProyecto", () => {
   it("borra siempre los ficheros con las variables descifradas y los que generó el Panel", async () => {
     await borrarFicherosProyecto("acme", "web-app", false);
 
-    const borrados = mockUnlink.mock.calls.map(([ruta]) => ruta);
+    const borrados = mockRm.mock.calls.map(([ruta]) => ruta);
     expect(borrados).toEqual(
       expect.arrayContaining([
         "/var/vicagr/repos/acme/web-app/.env",
@@ -1708,8 +2011,51 @@ describe("borrarFicherosProyecto", () => {
     );
   });
 
+  it("en un servidor remoto borra esos ficheros en el servidor, no en el Panel", async () => {
+    const { destino } = destinoRemoto();
+
+    await borrarFicherosProyecto("acme", "web-app", true, destino);
+
+    const borrados = vi
+      .mocked(destino.ficheros.borrar)
+      .mock.calls.map(([ruta]) => ruta);
+    expect(borrados).toEqual(
+      expect.arrayContaining([
+        "/remoto/repos/acme/.panel/web-app.env",
+        "/remoto/repos/acme/.panel/web-app.docker-compose.yml",
+      ]),
+    );
+    expect(mockUnlink).not.toHaveBeenCalled();
+    expect(mockEjecutar).toHaveBeenCalledWith(
+      "ssh",
+      expect.arrayContaining(["-v", "/remoto/repos/acme:/destino"]),
+      expect.anything(),
+    );
+  });
+
+  // Only code fetched from GitHub: it goes even when the data stays.
+  it("en un servidor remoto borra también el clon del Panel desde el que envía", async () => {
+    const { destino } = destinoRemoto();
+
+    await borrarFicherosProyecto("acme", "web-app", false, destino);
+
+    expect(mockRm).toHaveBeenCalledWith("/var/vicagr/repos/acme/web-app", {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  it("en local no borra el clon sin borrarDatos: en él viven los datos", async () => {
+    await borrarFicherosProyecto("acme", "web-app", false);
+
+    expect(mockRm).not.toHaveBeenCalledWith(
+      "/var/vicagr/repos/acme/web-app",
+      expect.anything(),
+    );
+  });
+
   it("que falte un fichero o falle el borrado no impide eliminar el Proyecto", async () => {
-    mockUnlink.mockRejectedValue(new Error("ENOENT"));
+    mockRm.mockRejectedValue(new Error("EACCES"));
     mockEjecutar.mockRejectedValue(new Error("docker"));
 
     await expect(
@@ -1776,6 +2122,9 @@ describe("deployProyecto — Node.js sin root", () => {
         "      timeout: 5s",
         "      retries: 12",
         "      start_period: 20s",
+        // Checked every 2 s while starting: Traefik routes to it as soon as
+        // it answers, not after a whole interval.
+        "      start_interval: 2s",
       ].join("\n"),
     );
   });
@@ -1842,4 +2191,253 @@ describe("deployProyecto — Node.js sin root", () => {
       expect(chowns()).toHaveLength(0);
     },
   );
+});
+
+describe("deployProyecto — deploys más rápidos", () => {
+  const dir = "/var/vicagr/repos/acme/web-app";
+  const llamadasGit = () =>
+    mockExecFile.mock.calls
+      .filter(([cmd]) => cmd === "git")
+      .map(([, args]) => args as string[]);
+  const fetches = () => llamadasGit().filter((a) => a[2] === "fetch");
+  const responderGit = (
+    responder: (args: string[]) => Error | string = () => "",
+  ) =>
+    mockExecFile.mockImplementation(
+      (
+        _cmd: string,
+        args: string[],
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        const r = responder(args);
+        if (r instanceof Error) return cb(r, "", "");
+        if (args[2] === "rev-parse" && args[3] === "HEAD")
+          return cb(null, "abc1234def\n", "");
+        cb(null, r, "");
+      },
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(TIEMPOS_SALUD, sinEspera);
+    mockWriteFile.mockResolvedValue(undefined);
+    mockMkdir.mockResolvedValue(undefined);
+    mockReadFile.mockResolvedValue("");
+    mockUnlink.mockResolvedValue(undefined);
+    mockListContainers.mockResolvedValue([]);
+    mockGetNetwork.mockReturnValue({ connect: mockConnect });
+    mockSpawn.mockImplementation(() => makeSpawnResult(0));
+    responderGit();
+  });
+
+  describe("git", () => {
+    it("trae solo la rama del Proyecto, no todo el repositorio", async () => {
+      await deployProyecto(baseParams);
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+      ]);
+    });
+
+    it("con sha: si está en la rama no hace falta nada más", async () => {
+      await deployProyecto({ ...baseParams, sha: "deadbeef" });
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+      ]);
+      expect(llamadasGit()).toContainEqual([
+        "-C",
+        dir,
+        "cat-file",
+        "-e",
+        "deadbeef^{commit}",
+      ]);
+    });
+
+    // A rollback to a commit of another branch, or one the branch lost in a
+    // force push.
+    it("con sha que no está en la rama trae todo el repositorio", async () => {
+      responderGit((a) => (a[2] === "cat-file" ? new Error("no existe") : ""));
+
+      await deployProyecto({ ...baseParams, sha: "deadbeef" });
+
+      expect(fetches()).toEqual([
+        [
+          "-C",
+          dir,
+          "fetch",
+          "origin",
+          "+refs/heads/main:refs/remotes/origin/main",
+        ],
+        ["-C", dir, "fetch", "origin"],
+      ]);
+      expect(llamadasGit()).toContainEqual(["-C", dir, "checkout", "deadbeef"]);
+    });
+  });
+
+  describe("tiempos", () => {
+    it("al terminar escribe cuánto tardó cada fase y el total", async () => {
+      const onLog = vi.fn();
+
+      await deployProyecto({ ...baseParams, onLog });
+
+      const lineas = onLog.mock.calls.map(([l]) => l as string);
+      const tiempos = lineas.find((l) => l.startsWith("⏱ "));
+      expect(tiempos).toMatch(
+        /^⏱ Tiempos: Repositorio ya clonado, actualizando \d+,\d s · Actualizando rama main \d+,\d s · .*Construyendo e iniciando contenedores \d+,\d s · .* · total \d+,\d s$/,
+      );
+      expect(lineas.indexOf(tiempos!)).toBeGreaterThan(
+        lineas.indexOf("✓ Deploy completado"),
+      );
+    });
+
+    it("también si el deploy falla", async () => {
+      const onLog = vi.fn();
+      mockSpawn.mockImplementation(() => makeSpawnResult(1));
+
+      await expect(deployProyecto({ ...baseParams, onLog })).rejects.toThrow();
+
+      expect(onLog).toHaveBeenCalledWith(
+        expect.stringMatching(/^⏱ Tiempos: .* · total \d+,\d s$/),
+      );
+    });
+  });
+
+  describe("espera tras arrancar", () => {
+    const conSalida = (texto: string) => () => ({
+      stdout: {
+        on: vi.fn((ev: string, cb: (c: Buffer) => void) =>
+          ev === "data" ? cb(Buffer.from(texto)) : undefined,
+        ),
+      },
+      stderr: { on: vi.fn() },
+      on: vi.fn(
+        (ev: string, cb: (arg: unknown) => void) =>
+          ev === "close" && setImmediate(() => cb(0)),
+      ),
+    });
+    const comprobaciones = () =>
+      mockListContainers.mock.calls.filter(([o]) => {
+        const opts = o as { all?: boolean; filters?: { label?: string[] } };
+        return (
+          !!opts.all &&
+          !!opts.filters?.label?.[0]?.startsWith("com.docker.compose.project=")
+        );
+      }).length;
+
+    beforeEach(() => {
+      Object.assign(TIEMPOS_SALUD, { observacionMs: 40, intervaloMs: 5 });
+    });
+
+    it("si Compose no arrancó ningún contenedor, comprueba una vez y sigue", async () => {
+      mockSpawn.mockImplementation(
+        conSalida(" Container acme-web-app-app-1  Running\n"),
+      );
+
+      await deployProyecto(baseParams);
+
+      expect(comprobaciones()).toBe(1);
+    });
+
+    it("si arrancó alguno, lo observa un rato por si se cae", async () => {
+      mockSpawn.mockImplementation(
+        conSalida(
+          " Container acme-web-app-app-1  Recreated\n Container acme-web-app-app-1  Started\n",
+        ),
+      );
+
+      await deployProyecto(baseParams);
+
+      expect(comprobaciones()).toBeGreaterThan(1);
+    });
+  });
+
+  describe("Dockerfile de Node.js", () => {
+    const nodejs = { ...baseParams, tipo: "nodejs" };
+    const dockerfile = () =>
+      (
+        mockWriteFile.mock.calls.find(
+          ([ruta]) =>
+            ruta === "/var/vicagr/repos/acme/.panel/web-app.Dockerfile",
+        )?.[1] as string
+      ).split("\n");
+    const conPackageJson = (pkg: object) =>
+      mockReadFile.mockImplementation(async (ruta: string) =>
+        String(ruta).endsWith("package.json") ? JSON.stringify(pkg) : "",
+      );
+    const NPM_CI = "RUN --mount=type=cache,target=/root/.npm npm ci";
+
+    it("instala las dependencias antes de copiar el código, con caché de npm", async () => {
+      conPackageJson({ scripts: { build: "next build", start: "next start" } });
+
+      await deployProyecto(nodejs);
+
+      const l = dockerfile();
+      expect(l.indexOf("COPY package*.json ./")).toBeGreaterThan(-1);
+      expect(l.indexOf(NPM_CI)).toBeGreaterThan(
+        l.indexOf("COPY package*.json ./"),
+      );
+      expect(l.indexOf("COPY . .")).toBeGreaterThan(l.indexOf(NPM_CI));
+      expect(l).not.toContain("RUN npm ci");
+    });
+
+    it.each([
+      ["postinstall", { scripts: { postinstall: "prisma generate" } }],
+      ["preinstall", { scripts: { preinstall: "node check.js" } }],
+      ["install", { scripts: { install: "node-gyp rebuild" } }],
+      ["prepare", { scripts: { prepare: "npm run build:lib" } }],
+      ["workspaces", { workspaces: ["packages/*"] }],
+    ])(
+      "con %s copia todo antes de instalar: la instalación necesita el código",
+      async (_, pkg) => {
+        conPackageJson(pkg);
+
+        await deployProyecto(nodejs);
+
+        const l = dockerfile();
+        expect(l).not.toContain("COPY package*.json ./");
+        expect(l.indexOf("COPY . .")).toBeLessThan(l.indexOf(NPM_CI));
+      },
+    );
+
+    it("un prepare de husky no impide instalar antes de copiar", async () => {
+      conPackageJson({ scripts: { prepare: "husky" } });
+
+      await deployProyecto(nodejs);
+
+      expect(dockerfile()).toContain("COPY package*.json ./");
+    });
+
+    // Without a repo commit (no GIT_SHA_SHORT) it used to be a single stage
+    // with a chown -R that duplicated node_modules in another layer.
+    it("sin variables de build también separa construir de ejecutar, sin chown -R", async () => {
+      mockExecFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          cb: (err: null, stdout: string, stderr: string) => void,
+        ) => cb(null, "", ""),
+      );
+
+      await deployProyecto(nodejs);
+
+      const l = dockerfile();
+      expect(l).toContain("FROM node:22-alpine AS runner");
+      expect(l).toContain("COPY --from=builder --chown=node:node /app .");
+      expect(l.join("\n")).not.toContain("chown -R");
+      expect(l).toContain("RUN npm run build");
+    });
+  });
 });

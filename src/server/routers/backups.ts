@@ -6,7 +6,11 @@ import {
   conRestic,
   cargarConfigResuelta,
 } from "@/lib/backups/configuracion";
-import { iniciarCopiaProyecto, NadaQueCopiar } from "@/lib/backups/ciclo";
+import {
+  iniciarCopiaProyecto,
+  NadaQueCopiar,
+  SinAccesoDocker,
+} from "@/lib/backups/ciclo";
 import { claveConocida, copiaEntera } from "@/lib/backups/comandos";
 import { iniciarCopia } from "@/lib/backups/copia";
 import { detectarProyecto } from "@/lib/backups/deteccion";
@@ -19,6 +23,7 @@ import {
 } from "@/lib/backups/operacion";
 import { proximaCopia } from "@/lib/backups/programacion";
 import {
+  RETENCION_POR_DEFECTO,
   urlRepositorio,
   type DestinoResuelto,
 } from "@/lib/backups/repositorio";
@@ -40,6 +45,7 @@ import {
   RestauracionRechazada,
 } from "@/lib/backups/restaurarProyecto";
 import { cifrar, descifrar } from "@/lib/crypto";
+import { destinoDe } from "@/lib/docker/destinoRemoto";
 import { env } from "@/env";
 import { prisma } from "@/lib/prisma";
 import { protectedProcedure, router } from "@/server/trpc";
@@ -137,7 +143,7 @@ function errorTrpc(err: unknown): never {
     throw new TRPCError({ code: "CONFLICT", message: err.message });
   if (err instanceof NadaQueCopiar || err instanceof RestauracionRechazada)
     throw new TRPCError({ code: "BAD_REQUEST", message: err.message });
-  if (err instanceof BackupsNoConfigurados)
+  if (err instanceof BackupsNoConfigurados || err instanceof SinAccesoDocker)
     throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message });
   throw err;
 }
@@ -151,6 +157,7 @@ async function proyectoOrThrow(id: string) {
       id: true,
       nombre: true,
       backupsHabilitados: true,
+      servidorId: true,
       cliente: { select: { slug: true } },
     },
   });
@@ -161,6 +168,25 @@ async function proyectoOrThrow(id: string) {
     });
   return proyecto;
 }
+
+// TODO(multiservidor PR 6): restoring a Servidor's Proyectos.
+async function proyectoLocalOrThrow(id: string) {
+  const proyecto = await proyectoOrThrow(id);
+  if (proyecto.servidorId)
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Restaurar los Proyectos de un servidor remoto desde el Panel llegará en una próxima versión",
+    });
+  return proyecto;
+}
+
+const SIN_CONEXION: Awaited<ReturnType<typeof detectarProyecto>> = {
+  valida: false,
+  elementos: [],
+  noCopiados: [],
+  error: "No se pudo conectar con el servidor del Proyecto",
+};
 
 export const backupsRouter = router({
   obtenerConfiguracion: protectedProcedure.query(async () => {
@@ -188,6 +214,13 @@ export const backupsRouter = router({
     return {
       habilitado: c?.habilitado ?? false,
       hora,
+      retencion: c
+        ? {
+            diarias: c.retencionDiarias,
+            semanales: c.retencionSemanales,
+            mensuales: c.retencionMensuales,
+          }
+        : RETENCION_POR_DEFECTO,
       tipoDestino: c?.tipoDestino ?? null,
       s3: {
         endpoint: c?.s3Endpoint ?? null,
@@ -377,6 +410,27 @@ export const backupsRouter = router({
     });
   }),
 
+  guardarRetencion: protectedProcedure
+    .input(
+      z.object({
+        diarias: z.number().int().min(1).max(90),
+        semanales: z.number().int().min(0).max(52),
+        mensuales: z.number().int().min(0).max(60),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      const datos = {
+        retencionDiarias: input.diarias,
+        retencionSemanales: input.semanales,
+        retencionMensuales: input.mensuales,
+      };
+      await prisma.configuracionBackup.upsert({
+        where: { id: ID },
+        create: { id: ID, ...datos },
+        update: datos,
+      });
+    }),
+
   guardarProgramacion: protectedProcedure
     .input(
       z.object({
@@ -455,7 +509,11 @@ export const backupsRouter = router({
     .query(async ({ input }) => {
       const proyecto = await proyectoOrThrow(input.proyectoId);
       const [deteccion, filas, ultima] = await Promise.all([
-        detectarProyecto(proyecto.cliente.slug, proyecto.nombre),
+        destinoDe(proyecto).then(
+          (destino) =>
+            detectarProyecto(proyecto.cliente.slug, proyecto.nombre, destino),
+          () => SIN_CONEXION,
+        ),
         prisma.elementoBackup.findMany({
           where: { proyectoId: proyecto.id },
         }),
@@ -524,6 +582,7 @@ export const backupsRouter = router({
   copiarProyecto: protectedProcedure
     .input(proyectoInput)
     .mutation(async ({ input }) => {
+      await proyectoOrThrow(input.proyectoId);
       try {
         return await iniciarCopiaProyecto(input.proyectoId);
       } catch (err) {
@@ -596,7 +655,7 @@ export const backupsRouter = router({
       }),
     )
     .mutation(async ({ input }) => {
-      const proyecto = await proyectoOrThrow(input.proyectoId);
+      const proyecto = await proyectoLocalOrThrow(input.proyectoId);
       if (input.confirmacion !== proyecto.nombre)
         throw new TRPCError({
           code: "BAD_REQUEST",

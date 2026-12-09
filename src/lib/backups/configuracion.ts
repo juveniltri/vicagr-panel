@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { env } from "@/env";
@@ -6,6 +15,7 @@ import { descifrar } from "@/lib/crypto";
 import { prisma } from "@/lib/prisma";
 import {
   entornoRestic,
+  urlRepositorio,
   type ConfigResuelta,
   type DestinoResuelto,
 } from "./repositorio";
@@ -79,15 +89,54 @@ export async function cargarConfigResuelta(): Promise<ConfigResuelta> {
   } else {
     throw new BackupsNoConfigurados("no hay destino");
   }
-  return { destino, clave };
+  return {
+    destino,
+    clave,
+    retencion: {
+      diarias: c.retencionDiarias,
+      semanales: c.retencionSemanales,
+      mensuales: c.retencionMensuales,
+    },
+  };
+}
+
+async function darLecturaAlGrupo(ruta: string): Promise<void> {
+  const info = await lstat(ruta);
+  if (info.isSymbolicLink()) return;
+  if (!info.isDirectory()) {
+    await chmod(ruta, (info.mode & 0o7777) | 0o040);
+    return;
+  }
+  await chmod(ruta, (info.mode & 0o7777) | 0o050);
+  for (const nombre of await readdir(ruta))
+    await darLecturaAlGrupo(path.posix.join(ruta, nombre));
+}
+
+// restic gives what it writes to the group (files 0440, folders 0750) once
+// the repository's config is group-readable: the user that picks the copies
+// up (group vicagr-copias, production.md) then reads them, without 777. What
+// was written before gets it once; config goes last, so a cut walk resumes.
+export async function abrirRepositorioAlGrupo(repo: string): Promise<void> {
+  const config = path.posix.join(repo, "config");
+  const info = await stat(config).catch(() => null);
+  if (!info || info.mode & 0o040) return;
+  const carpeta = await lstat(repo);
+  await chmod(repo, (carpeta.mode & 0o7777) | 0o050);
+  const resto = (await readdir(repo)).filter((n) => n !== "config");
+  for (const nombre of resto)
+    await darLecturaAlGrupo(path.posix.join(repo, nombre));
+  await chmod(config, (info.mode & 0o7777) | 0o040);
 }
 
 export async function conRestic<T>(
-  config: ConfigResuelta,
+  // Opening the repository needs no retention: guardarDestino probes with this.
+  config: Pick<ConfigResuelta, "destino" | "clave">,
   signal: AbortSignal | undefined,
   fn: (r: Restic) => Promise<T>,
 ): Promise<T> {
   await mkdir(base, { recursive: true });
+  if (config.destino.tipo === "local")
+    await abrirRepositorioAlGrupo(urlRepositorio(config.destino));
   const dirSsh =
     config.destino.tipo === "sftp"
       ? await mkdtemp(path.join(tmpdir(), "vicagr-ssh-"))

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { DeployReciente } from "@/lib/schemas/dashboard";
 import { shaCorto } from "@/lib/formatHace";
+import { EtiquetaServidor } from "./EtiquetaServidor";
 
 export const RESULTADO_DEPLOY = {
   exito: { simbolo: "✓", texto: "éxito", clase: "text-running-text" },
@@ -9,7 +10,13 @@ export const RESULTADO_DEPLOY = {
   cancelado: { simbolo: "⊘", texto: "cancelado", clase: "text-text-muted" },
 } as const;
 
-export function DeploysRecientes({ deploys }: { deploys: DeployReciente[] }) {
+export function DeploysRecientes({
+  deploys,
+  conServidores = false,
+}: {
+  deploys: DeployReciente[];
+  conServidores?: boolean;
+}) {
   return (
     <section
       aria-labelledby="deploys-recientes"
@@ -51,6 +58,12 @@ export function DeploysRecientes({ deploys }: { deploys: DeployReciente[] }) {
                       >
                         {d.cliente} / {d.proyecto}
                       </Link>
+                      {conServidores && (
+                        <>
+                          {" "}
+                          <EtiquetaServidor servidor={d.servidor} />
+                        </>
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       <span className="text-accent-text">
